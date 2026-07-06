@@ -59,6 +59,8 @@ let lanDetecting = false;
 let lanScanned = false;
 let lastEnv = null;
 let installWatch = null;
+let modalKind = "";
+let modalConfirmFn = null;
 
 loadSettings();
 applyMode(mode);
@@ -83,8 +85,6 @@ els.hostName.addEventListener("change", () => {
   }
 });
 
-let modalKind = "";
-let modalConfirmFn = null;
 els.modalOk.addEventListener("click", () => {
   const run = modalConfirmFn;
   hideModal();
