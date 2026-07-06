@@ -295,6 +295,13 @@ h2 {
   justify-self: start;
 }
 
+.tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-self: start;
+}
+
 .dot {
   width: 9px;
   height: 9px;

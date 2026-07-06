@@ -631,12 +631,20 @@ function renderChecks(status) {
           ? `<button class="tile-install" disabled title="Install Python first">Needs Python</button>`
           : `<button class="tile-install" data-install="${install}">${label}</button>`;
       }
+      // Driver stuck half-installed: a restart finishes it, not another install.
+      let restartBtn = "";
+      if (name === "ViGEmBus" && !item.ok && /repair|restart/i.test(item.message)) {
+        restartBtn = `<button class="tile-install" data-restart="1">Restart PC</button>`;
+      }
+      const actions = installBtn || restartBtn
+        ? `<div class="tile-actions">${installBtn}${restartBtn}</div>`
+        : "";
       return `
         <div class="status-item ${item.ok ? "good" : ""}">
           <span class="dot ${cls}"></span>
           <strong>${escapeHtml(name)}</strong>
           <small>${escapeHtml(item.message)}</small>
-          ${installBtn}
+          ${actions}
         </div>
       `;
     })
@@ -646,7 +654,26 @@ function renderChecks(status) {
 els.statusGrid.addEventListener("click", (event) => {
   const button = event.target.closest("[data-install]");
   if (button) startInstall(button.dataset.install, button);
+  const restart = event.target.closest("[data-restart]");
+  if (restart) confirmRestart();
 });
+
+function confirmRestart() {
+  showModal(
+    "restart",
+    "warn",
+    "Restart this PC?",
+    "Windows needs a restart to finish the driver setup. Save your work in other apps, then click Yes.",
+    async () => {
+      try {
+        log(await invoke("restart_pc"));
+      } catch (error) {
+        log(`Restart failed: ${error}`);
+        showModal("restart", "err", "Restart failed", String(error));
+      }
+    }
+  );
+}
 
 function log(message) {
   const stamp = new Date().toLocaleTimeString();

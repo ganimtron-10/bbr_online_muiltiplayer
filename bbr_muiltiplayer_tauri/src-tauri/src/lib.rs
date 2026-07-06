@@ -248,6 +248,20 @@ async fn firewall_status() -> bool {
 }
 
 #[tauri::command]
+async fn restart_pc() -> Result<String, String> {
+    let out = run_text(
+        "shutdown",
+        &["/r", "/t", "5", "/c", "Restarting to finish driver setup (BBR Muiltiplayer Host)"],
+        None,
+    )?;
+    if out.to_lowercase().contains("error") || out.contains("(1190)") {
+        Err(out)
+    } else {
+        Ok("Restarting in 5 seconds — save your work.".to_string())
+    }
+}
+
+#[tauri::command]
 async fn enable_lan_access() -> Result<String, String> {
     // Elevation happens in a child powershell (UAC prompt); '' escapes quotes
     // inside the single-quoted -Command argument.
@@ -455,7 +469,7 @@ async fn check_environment(game_exe: String) -> EnvStatus {
         },
         Ok(text) if text.contains("BUS_BROKEN") => Check {
             ok: false,
-            message: "ViGEmBus needs repair — click Install (reboot after if it stays red)".to_string(),
+            message: "ViGEmBus needs repair — install again or restart this PC".to_string(),
         },
         Ok(_) => Check {
             ok: false,
@@ -685,7 +699,8 @@ pub fn run() {
             install_vgamepad,
             lan_info,
             firewall_status,
-            enable_lan_access
+            enable_lan_access,
+            restart_pc
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
