@@ -502,6 +502,35 @@ code {
   color: #06130d;
 }
 
+.mode-btn.loading::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 2px solid rgba(6, 19, 13, 0.35);
+  border-top-color: #06130d;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.dot.wait {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
 .hint {
   color: var(--muted);
   font-size: 10.5px;

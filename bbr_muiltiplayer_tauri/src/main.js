@@ -55,6 +55,8 @@ let gameRunning = false;
 let mode = localStorage.getItem("mode") === "local" ? "local" : "online";
 let lastLan = { ip: null, label: "" };
 let firewallOk = false;
+let lanDetecting = false;
+let lanScanned = false;
 let lastEnv = null;
 let installWatch = null;
 
@@ -171,6 +173,7 @@ function requestMode(next) {
       "Switch mode?",
       "Services will stop and all players will disconnect.",
       async () => {
+        setModeBusy(next);
         await stopForModeSwitch();
         applyMode(next);
       }
@@ -178,6 +181,14 @@ function requestMode(next) {
     return;
   }
   applyMode(next);
+}
+
+function setModeBusy(target) {
+  const busy = Boolean(target);
+  els.modeOnline.disabled = busy;
+  els.modeLocal.disabled = busy;
+  els.modeOnline.classList.toggle("loading", target === "online");
+  els.modeLocal.classList.toggle("loading", target === "local");
 }
 
 async function stopForModeSwitch() {
@@ -207,7 +218,13 @@ function applyMode(next) {
   if (uiState === "running" || uiState === "partial") fillUrlsFromFields();
   if (local) {
     hideModal("net");
+    // Re-detect from scratch on every entry — the network may have changed.
+    lastLan = { ip: null, label: "" };
+    firewallOk = false;
+    lanScanned = false;
     refreshLan();
+  } else {
+    setModeBusy(null);
   }
   if (lastEnv) renderChecks(lastEnv);
   log(local
@@ -216,19 +233,32 @@ function applyMode(next) {
 }
 
 async function refreshLan() {
+  if (mode !== "local") return;
+  const firstDetect = !lanScanned;
+  if (firstDetect) {
+    lanDetecting = true;
+    setModeBusy("local");
+    els.lanAddress.value = "Detecting network…";
+    if (lastEnv) renderChecks(lastEnv);
+  }
   try {
-    lastLan = await invoke("lan_info");
+    const [info, fw] = await Promise.all([
+      invoke("lan_info"),
+      invoke("firewall_status").catch(() => false)
+    ]);
+    lastLan = info;
+    firewallOk = fw;
+    lanScanned = true;
   } catch {
-    return;
+    // Keep the previous values; detection re-runs on the next poll.
+  }
+  if (firstDetect) {
+    lanDetecting = false;
+    setModeBusy(null);
   }
   els.lanAddress.value = lastLan.ip
     ? `http://${lastLan.ip}:8080  (${lastLan.label})`
     : "No network detected — connect to Wi-Fi or hotspot";
-  try {
-    firewallOk = await invoke("firewall_status");
-  } catch {
-    firewallOk = false;
-  }
   if (lastEnv) renderChecks(lastEnv);
 }
 
@@ -559,18 +589,22 @@ function renderChecks(status) {
     ["Game", status.game_exe, null]
   ];
   if (mode === "local") {
-    const lanOk = Boolean(lastLan.ip) && firewallOk;
-    const message = !lastLan.ip
-      ? "Connect this PC to Wi-Fi or a hotspot"
-      : firewallOk
-        ? `Players can reach this PC (${lastLan.label})`
-        : "Click Enable so players can connect";
-    rows.push(["LAN access", { ok: lanOk, message }, lastLan.ip && !firewallOk ? "lan" : null]);
+    if (lanDetecting) {
+      rows.push(["LAN access", { ok: false, wait: true, message: "Detecting network…" }, null]);
+    } else {
+      const lanOk = Boolean(lastLan.ip) && firewallOk;
+      const message = !lastLan.ip
+        ? "Connect this PC to Wi-Fi or a hotspot"
+        : firewallOk
+          ? `Players can reach this PC (${lastLan.label})`
+          : "Click Enable so players can connect";
+      rows.push(["LAN access", { ok: lanOk, message }, lastLan.ip && !firewallOk ? "lan" : null]);
+    }
   }
   els.statusGrid.classList.toggle("six", rows.length === 6);
   els.statusGrid.innerHTML = rows
     .map(([name, item, install]) => {
-      const cls = item.ok ? "ok" : "";
+      const cls = item.wait ? "wait" : item.ok ? "ok" : "";
       let installBtn = "";
       if (!item.ok && install) {
         // Python is the prerequisite: everything else installs after it.
