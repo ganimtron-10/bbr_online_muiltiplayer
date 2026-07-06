@@ -220,3 +220,7 @@ The Tauri app has an Online / Local toggle. Local mode reuses the bundled Flask 
 | Agent `--signal` | VPS URL | `http://127.0.0.1:8080` |
 
 LAN IP detection prefers `192.168.137.x` (Windows Mobile Hotspot), then Wi-Fi adapters, then any private IP (`lan_info` command). LAN play needs the inbound firewall rule `BBR Muiltiplayer Host (TCP 8080)` — created by the `enable_lan_access` command via one UAC prompt. `start_services` now always restarts Flask so env vars match the selected mode. Host page quality profile `lanUltra` (1080p60, 8 Mbps) is default when `lan=1`.
+
+## Bundled Python runtime (added 2026-07-07)
+
+The app ships python.org embeddable Python 3.14.3 with Flask/Flask-SocketIO/vgamepad preinstalled, plus the ViGEmBus 1.22.0 setup exe, under `src-tauri/resources/` (git-ignored). `prepare-python.ps1` assembles both; it runs automatically via `beforeDevCommand`/`beforeBuildCommand` (`-IfMissing` makes it a fast no-op). All Python spawns use the bundled `python.exe` (no `py -3`, no user Python). `install_python`/`install_vgamepad` commands were removed; `install_vigembus` launches the bundled setup offline.

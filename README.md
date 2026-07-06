@@ -42,7 +42,7 @@ The actual game video and controller inputs flow over a **direct WebRTC connecti
 - The **BBR Muiltiplayer Host** app (installer from the [Releases](../../releases) page)
 - A decent **upload** internet speed if playing over the internet (streaming video to up to 3 players)
 
-Don't worry about the technical prerequisites — the app checks everything on launch (Python, ViGEmBus driver, vgamepad, local web app, game path) and shows a status tile for each. If a tile is red, one click downloads and launches the right installer for you, and the tile turns green automatically when it's done.
+Don't worry about technical prerequisites — **everything is built into the app**: it ships its own Python runtime and virtual-controller stack, so there is nothing to download. The app checks everything on launch; the only install it ever asks for is the **ViGEmBus driver** (one click, one wizard, bundled inside the app — works offline).
 
 ## How to host a race (step by step)
 
