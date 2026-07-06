@@ -399,12 +399,15 @@ async fn check_environment(game_exe: String) -> EnvStatus {
         &[
             "-3",
             "-c",
-            "import vgamepad as vg; p=vg.VX360Gamepad(); p.update(); print('vgamepad OK')",
+            // The success marker is concatenated at runtime: Python tracebacks
+            // echo this source line, so a literal marker would appear in the
+            // FAILURE output too and fool the contains() check below.
+            "import vgamepad as vg; p=vg.VX360Gamepad(); p.update(); print('VGAMEPAD_' + 'READY')",
         ],
         None,
     );
     let vgamepad = match vgamepad_text {
-        Ok(text) if text.contains("vgamepad OK") => Check {
+        Ok(text) if text.contains("VGAMEPAD_READY") => Check {
             ok: true,
             message: "vgamepad OK".to_string(),
         },
@@ -430,15 +433,18 @@ async fn check_environment(game_exe: String) -> EnvStatus {
         },
     };
 
-    // Check the actual bus DEVICE, not the service: a half-removed install can
-    // leave the service "Running" while the bus device is gone (vgamepad then
-    // fails with VIGEM_ERROR_BUS_NOT_FOUND).
+    // Check the actual bus DEVICE and that a driver is BOUND to it. A
+    // half-removed install can leave the service "Running" with no device,
+    // and a blocked install can leave a device with no driver (Status still
+    // reads OK) — vgamepad fails with VIGEM_ERROR_BUS_NOT_FOUND either way.
+    // Matches both hardware ids: Root\ViGEmBus (<=1.17) and
+    // Nefarius\ViGEmBus\Gen1 (1.22+); FriendlyName can be empty.
     let vigem_text = run_text(
         "powershell",
         &[
             "-NoProfile",
             "-Command",
-            "$d = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Virtual Gamepad Emulation Bus*' -or $_.FriendlyName -like '*ViGEm*' } | Select-Object -First 1; if ($d -and $d.Status -eq 'OK') { 'BUS_OK' } elseif ($d) { \"BUS_$($d.Status)\" }",
+            "$d = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -like 'Nefarius\\ViGEmBus*' -or $_.HardwareID -like 'Root\\ViGEmBus*' -or $_.FriendlyName -like '*Virtual Gamepad Emulation Bus*' } | Select-Object -First 1; if ($d) { $v = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data; if ($d.Status -eq 'OK' -and $v) { 'BUS_OK' } else { 'BUS_BROKEN' } }",
         ],
         None,
     );
@@ -447,13 +453,13 @@ async fn check_environment(game_exe: String) -> EnvStatus {
             ok: true,
             message: "ViGEmBus running".to_string(),
         },
-        Ok(text) => Check {
+        Ok(text) if text.contains("BUS_BROKEN") => Check {
             ok: false,
-            message: if text.is_empty() {
-                "ViGEmBus driver not found".to_string()
-            } else {
-                "ViGEmBus installed but not working — reinstall it or reboot this PC".to_string()
-            },
+            message: "ViGEmBus needs repair — click Install (reboot after if it stays red)".to_string(),
+        },
+        Ok(_) => Check {
+            ok: false,
+            message: "ViGEmBus driver not found".to_string(),
         },
         Err(e) => Check {
             ok: false,
