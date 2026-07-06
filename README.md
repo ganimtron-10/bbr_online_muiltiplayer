@@ -60,11 +60,22 @@ Don't worry about the technical prerequisites — the app checks everything on l
 2. Enter a name and choose controls — keyboard, touch, or plug in / pair a gamepad to **their own** device.
 3. That's it. When the host is in split-screen mode, they're in the race as Player 2, 3, or 4.
 
-## 📶 Best results: same Wi-Fi
+## 📶 Local offline multiplayer (same Wi-Fi / hotspot)
 
-**For the smoothest experience, connect the host and all players to the same Wi-Fi / local network.** On the same network, the video stream and inputs travel directly between the machines with almost no latency — it feels like real couch play.
+The host app has two modes — pick one with the toggle at the top:
 
-Playing over the internet works too, but stream quality and input delay then depend mostly on the host's upload speed and the distance between players.
+- **🌐 Online** — friends join over the internet through an invite link. Works anywhere.
+- **📶 Local** — everyone connects to the **same Wi-Fi or hotspot**, and the whole game session runs on the host PC. **No internet needed at all**, ultra-low latency, and the stream runs at full **1080p 60 FPS** by default. This is the smoothest way to play.
+
+Local mode works with any of these setups:
+
+1. The host PC turns on **Windows Mobile Hotspot** and friends join it.
+2. Someone shares a **phone hotspot** and everyone (including the host PC) joins it.
+3. Everyone is already on the **same home Wi-Fi router**.
+
+How to use it: flip the toggle to **📶 Local**, click **Enable** on the "LAN access" tile the first time (Windows asks for permission once), press **Start**, and share the invite — it looks like `http://192.168.137.1:8080/play/BBR001`. Friends open it in their browser like normal.
+
+Playing **Online** over the internet works great too — stream quality then depends mostly on the host's upload speed.
 
 ## Roadmap
 
