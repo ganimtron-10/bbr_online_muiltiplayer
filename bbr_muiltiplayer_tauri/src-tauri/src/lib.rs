@@ -160,6 +160,52 @@ fn py_program() -> String {
     "py".to_string()
 }
 
+fn is_private_ipv4(ip: &str) -> bool {
+    let octets: Vec<u8> = ip.split('.').filter_map(|p| p.parse().ok()).collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    match octets[0] {
+        10 => true,
+        172 => (16..=31).contains(&octets[1]),
+        192 => octets[1] == 168,
+        _ => false,
+    }
+}
+
+// Candidates are (ipv4, interface alias) pairs from Windows. Preference:
+// Windows Mobile Hotspot subnet, then a wireless adapter, then any private IP.
+fn pick_lan_ip(candidates: &[(String, String)]) -> Option<(String, String)> {
+    let usable: Vec<&(String, String)> = candidates
+        .iter()
+        .filter(|(ip, _)| is_private_ipv4(ip))
+        .collect();
+    if let Some((ip, _)) = usable.iter().find(|(ip, _)| ip.starts_with("192.168.137.")) {
+        return Some((ip.clone(), "Windows hotspot".to_string()));
+    }
+    let is_wifi = |alias: &str| {
+        let a = alias.to_lowercase();
+        a.contains("wi-fi") || a.contains("wifi") || a.contains("wlan") || a.contains("wireless")
+    };
+    if let Some((ip, _)) = usable.iter().find(|(_, alias)| is_wifi(alias)) {
+        return Some((ip.clone(), "Wi-Fi".to_string()));
+    }
+    usable.first().map(|(ip, _)| (ip.clone(), "LAN".to_string()))
+}
+
+fn build_urls(room: &str, signal: &str, lan_ip: Option<&str>) -> (String, String) {
+    match lan_ip {
+        Some(ip) => (
+            format!("http://127.0.0.1:8080/host/{room}?signal=http://127.0.0.1:8080&lan=1"),
+            format!("http://{ip}:8080/play/{room}"),
+        ),
+        None => (
+            format!("http://127.0.0.1:8080/host/{room}?signal={signal}"),
+            format!("{signal}/play/{room}"),
+        ),
+    }
+}
+
 fn local_port_open(port: u16) -> bool {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -518,4 +564,78 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(ip: &str, alias: &str) -> (String, String) {
+        (ip.to_string(), alias.to_string())
+    }
+
+    #[test]
+    fn private_ranges() {
+        assert!(is_private_ipv4("192.168.1.5"));
+        assert!(is_private_ipv4("10.0.0.2"));
+        assert!(is_private_ipv4("172.16.0.1"));
+        assert!(is_private_ipv4("172.31.255.1"));
+        assert!(!is_private_ipv4("172.32.0.1"));
+        assert!(!is_private_ipv4("8.8.8.8"));
+        assert!(!is_private_ipv4("169.254.10.1"));
+        assert!(!is_private_ipv4("127.0.0.1"));
+        assert!(!is_private_ipv4("not-an-ip"));
+    }
+
+    #[test]
+    fn hotspot_wins_over_wifi() {
+        let picked = pick_lan_ip(&[
+            c("192.168.1.20", "Wi-Fi"),
+            c("192.168.137.1", "Local Area Connection* 12"),
+        ])
+        .unwrap();
+        assert_eq!(picked, ("192.168.137.1".to_string(), "Windows hotspot".to_string()));
+    }
+
+    #[test]
+    fn wifi_wins_over_ethernet() {
+        let picked = pick_lan_ip(&[
+            c("192.168.1.10", "Ethernet"),
+            c("192.168.1.20", "Wi-Fi"),
+        ])
+        .unwrap();
+        assert_eq!(picked, ("192.168.1.20".to_string(), "Wi-Fi".to_string()));
+    }
+
+    #[test]
+    fn wlan_alias_counts_as_wifi() {
+        let picked = pick_lan_ip(&[c("10.42.0.7", "WLAN")]).unwrap();
+        assert_eq!(picked.1, "Wi-Fi");
+    }
+
+    #[test]
+    fn ethernet_fallback_labelled_lan() {
+        let picked = pick_lan_ip(&[c("10.1.2.3", "Ethernet 2")]).unwrap();
+        assert_eq!(picked, ("10.1.2.3".to_string(), "LAN".to_string()));
+    }
+
+    #[test]
+    fn no_usable_ip() {
+        assert!(pick_lan_ip(&[c("169.254.1.1", "Ethernet"), c("127.0.0.1", "Loopback")]).is_none());
+        assert!(pick_lan_ip(&[]).is_none());
+    }
+
+    #[test]
+    fn urls_online() {
+        let (host, player) = build_urls("BBR001", "https://2play.someless.top", None);
+        assert_eq!(host, "http://127.0.0.1:8080/host/BBR001?signal=https://2play.someless.top");
+        assert_eq!(player, "https://2play.someless.top/play/BBR001");
+    }
+
+    #[test]
+    fn urls_local() {
+        let (host, player) = build_urls("BBR001", "", Some("192.168.137.1"));
+        assert_eq!(host, "http://127.0.0.1:8080/host/BBR001?signal=http://127.0.0.1:8080&lan=1");
+        assert_eq!(player, "http://192.168.137.1:8080/play/BBR001");
+    }
 }
