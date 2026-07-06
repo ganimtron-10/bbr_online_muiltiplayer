@@ -76,15 +76,6 @@ fn run_text(program: &str, args: &[&str], cwd: Option<&str>) -> Result<String, S
     Ok(text.trim().to_string())
 }
 
-fn port_listening(port: u16) -> bool {
-    let script = format!(
-        "if (Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue) {{ 'YES' }}"
-    );
-    run_text("powershell", &["-NoProfile", "-Command", &script], None)
-        .map(|s| s.contains("YES"))
-        .unwrap_or(false)
-}
-
 fn kill_port(port: u16) {
     let script = format!(
         "$ids = Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($id in $ids) {{ if ($id -and $id -ne $PID) {{ Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }} }}"
@@ -465,16 +456,45 @@ fn start_services(
     state: tauri::State<'_, Mutex<ProcessState>>,
     signal_url: String,
     room: String,
+    mode: String,
 ) -> Result<ServiceStatus, String> {
     let clean_room = room.trim().to_uppercase();
     if clean_room.is_empty() {
         return Err("Room code is required.".to_string());
     }
 
+    let local_mode = mode.trim().eq_ignore_ascii_case("local");
+
     let signal = signal_url.trim().trim_end_matches('/').to_string();
-    if signal.is_empty() {
+    if !local_mode && signal.is_empty() {
         return Err("Signal URL is required.".to_string());
     }
+
+    let lan_ip: Option<String> = if local_mode {
+        match lan_info_impl().ip {
+            Some(ip) => Some(ip),
+            None => {
+                return Err(
+                    "No Wi-Fi or hotspot network detected. Connect this PC to a Wi-Fi or hotspot first."
+                        .to_string(),
+                )
+            }
+        }
+    } else {
+        None
+    };
+
+    // What players use to reach the server; Flask also prints it into invite links.
+    let public_url = match &lan_ip {
+        Some(ip) => format!("http://{ip}:8080"),
+        None => signal.clone(),
+    };
+    // Where the host page and input agent reach signaling; local play stays on loopback.
+    let signal_for_host = if local_mode {
+        "http://127.0.0.1:8080".to_string()
+    } else {
+        signal.clone()
+    };
 
     let mut guard = state.lock().map_err(|_| "Process state lock failed")?;
     if let Some(mut child) = guard.agent.take() {
@@ -486,22 +506,32 @@ fn start_services(
     let local_web_dir_text = local_web_dir.to_string_lossy().to_string();
 
     let pyp = py_program();
-    let flask_msg = if port_listening(8080) {
-        "Flask already running on 8080".to_string()
-    } else {
+    // Always restart Flask so PUBLIC_URL / LAN_MODE match the selected mode.
+    if let Some(mut child) = guard.flask.take() {
+        let _ = child.kill();
+    }
+    kill_port(8080);
+    let flask_msg = {
         let mut cmd = Command::new(&pyp);
         cmd.args(["-3", "app.py"])
             .current_dir(&local_web_dir_text)
             .env("PORT", "8080")
-            .env("PUBLIC_URL", &signal)
+            .env("PUBLIC_URL", &public_url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if local_mode {
+            cmd.env("LAN_MODE", "1");
+        }
         let child = hidden(&mut cmd)
             .spawn()
             .map_err(|e| format!("Could not start Flask app: {e}"))?;
         guard.flask = Some(child);
-        "Flask started on 8080".to_string()
+        if local_mode {
+            format!("Flask started on 8080 (LAN mode, public {public_url})")
+        } else {
+            "Flask started on 8080".to_string()
+        }
     };
 
     let agent_path = write_bundled_agent()?;
@@ -519,7 +549,7 @@ fn start_services(
             "--mode",
             "gamepad",
             "--signal",
-            &signal,
+            &signal_for_host,
             "--room",
             &clean_room,
         ])
@@ -532,11 +562,13 @@ fn start_services(
         .map_err(|e| format!("Could not start gamepad input agent: {e}"))?;
     guard.agent = Some(agent);
 
+    let (host_url, player_url) = build_urls(&clean_room, &signal_for_host, lan_ip.as_deref());
+
     Ok(ServiceStatus {
         flask: flask_msg,
         agent: "Gamepad input agent started on 28999".to_string(),
-        host_url: format!("http://127.0.0.1:8080/host/{clean_room}?signal={signal}"),
-        player_url: format!("{signal}/play/{clean_room}"),
+        host_url,
+        player_url,
     })
 }
 
