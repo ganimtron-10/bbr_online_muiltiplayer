@@ -12,6 +12,7 @@ from flask_socketio import SocketIO, emit, join_room
 PORT = int(os.environ.get("PORT", "8080"))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 MAX_REMOTE_PLAYERS = int(os.environ.get("MAX_REMOTE_PLAYERS", "3"))
+LAN_MODE = os.environ.get("LAN_MODE", "") == "1"
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", secrets.token_hex(16))
@@ -92,12 +93,12 @@ def index():
 
 @app.get("/host/<room>")
 def host(room: str):
-    return render_template("host.html", room_code=room.upper(), public_url=PUBLIC_URL)
+    return render_template("host.html", room_code=room.upper(), public_url=PUBLIC_URL, lan_mode=LAN_MODE)
 
 
 @app.get("/play/<room>")
 def play(room: str):
-    return render_template("player.html", room_code=room.upper(), public_url=PUBLIC_URL)
+    return render_template("player.html", room_code=room.upper(), public_url=PUBLIC_URL, lan_mode=LAN_MODE)
 
 
 @app.get("/health")
