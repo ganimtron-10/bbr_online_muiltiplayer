@@ -631,20 +631,18 @@ function renderChecks(status) {
           ? `<button class="tile-install" disabled title="Install Python first">Needs Python</button>`
           : `<button class="tile-install" data-install="${install}">${label}</button>`;
       }
-      // Driver stuck half-installed: a restart finishes it, not another install.
-      let restartBtn = "";
-      if (name === "ViGEmBus" && !item.ok && /repair|restart/i.test(item.message)) {
-        restartBtn = `<button class="tile-install" data-restart="1">Restart PC</button>`;
-      }
-      const actions = installBtn || restartBtn
-        ? `<div class="tile-actions">${installBtn}${restartBtn}</div>`
+      // Driver stuck half-installed: a restart finishes it, not another
+      // install — a pulsing icon next to the title opens the restart modal.
+      const needsRestart = name === "ViGEmBus" && !item.ok && /repair|restart/i.test(item.message);
+      const alertIcon = needsRestart
+        ? `<button class="tile-alert" data-restart="1" title="Windows restart needed — click for details">⚠️</button>`
         : "";
       return `
         <div class="status-item ${item.ok ? "good" : ""}">
           <span class="dot ${cls}"></span>
-          <strong>${escapeHtml(name)}</strong>
+          <strong>${escapeHtml(name)}${alertIcon}</strong>
           <small>${escapeHtml(item.message)}</small>
-          ${actions}
+          ${installBtn}
         </div>
       `;
     })

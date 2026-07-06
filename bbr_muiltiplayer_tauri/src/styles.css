@@ -295,11 +295,17 @@ h2 {
   justify-self: start;
 }
 
-.tile-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  justify-self: start;
+.tile-alert {
+  min-height: 0;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  line-height: 1;
+  vertical-align: -1px;
+  cursor: pointer;
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
 .dot {
