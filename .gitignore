@@ -1,5 +1,7 @@
 node_modules/
 target/
+bbr_muiltiplayer_tauri/src-tauri/resources/python-runtime/
+bbr_muiltiplayer_tauri/src-tauri/resources/vigembus/
 dist/
 __pycache__/
 *.pyc

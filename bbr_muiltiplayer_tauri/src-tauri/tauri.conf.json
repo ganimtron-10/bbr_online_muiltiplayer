@@ -4,7 +4,9 @@
   "version": "18.9.2001",
   "identifier": "com.someless.bbrmuiltiplayer",
   "build": {
-    "frontendDist": "../src"
+    "frontendDist": "../src",
+    "beforeDevCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File prepare-python.ps1 -IfMissing",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File prepare-python.ps1 -IfMissing"
   },
   "app": {
     "withGlobalTauri": true,
@@ -24,6 +26,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/python-runtime",
+      "resources/vigembus"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
