@@ -404,27 +404,46 @@ async fn check_environment(game_exe: String) -> EnvStatus {
         None,
     );
     let vgamepad = match vgamepad_text {
-        Ok(text) => Check {
-            ok: text.contains("OK"),
-            message: text,
+        Ok(text) if text.contains("vgamepad OK") => Check {
+            ok: true,
+            message: "vgamepad OK".to_string(),
         },
+        // Turn Python tracebacks into a message a player can act on.
+        Ok(text) => {
+            let message = if text.contains("VIGEM_ERROR_BUS_NOT_FOUND") {
+                "Virtual gamepad bus not reachable — reinstall ViGEmBus or reboot this PC".to_string()
+            } else if text.contains("No module named") {
+                "vgamepad is not installed yet".to_string()
+            } else {
+                text.lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("vgamepad check failed")
+                    .trim()
+                    .to_string()
+            };
+            Check { ok: false, message }
+        }
         Err(e) => Check {
             ok: false,
             message: e,
         },
     };
 
+    // Check the actual bus DEVICE, not the service: a half-removed install can
+    // leave the service "Running" while the bus device is gone (vgamepad then
+    // fails with VIGEM_ERROR_BUS_NOT_FOUND).
     let vigem_text = run_text(
         "powershell",
         &[
             "-NoProfile",
             "-Command",
-            "Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -eq 'ViGEmBus' } | Select-Object -First 1 -ExpandProperty State",
+            "$d = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Virtual Gamepad Emulation Bus*' -or $_.FriendlyName -like '*ViGEm*' } | Select-Object -First 1; if ($d -and $d.Status -eq 'OK') { 'BUS_OK' } elseif ($d) { \"BUS_$($d.Status)\" }",
         ],
         None,
     );
     let vigem = match vigem_text {
-        Ok(text) if text.to_lowercase().contains("running") => Check {
+        Ok(text) if text.contains("BUS_OK") => Check {
             ok: true,
             message: "ViGEmBus running".to_string(),
         },
@@ -433,7 +452,7 @@ async fn check_environment(game_exe: String) -> EnvStatus {
             message: if text.is_empty() {
                 "ViGEmBus driver not found".to_string()
             } else {
-                text
+                "ViGEmBus installed but not working — reinstall it or reboot this PC".to_string()
             },
         },
         Err(e) => Check {
