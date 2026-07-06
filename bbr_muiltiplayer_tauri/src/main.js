@@ -661,7 +661,7 @@ function confirmRestart() {
     "restart",
     "warn",
     "Restart this PC?",
-    "Windows needs a restart to finish the driver setup. Save your work in other apps, then click Yes.",
+    "You may need to restart this PC if the driver is still red after installing. Save your work, then click Yes to restart now.",
     async () => {
       try {
         log(await invoke("restart_pc"));
