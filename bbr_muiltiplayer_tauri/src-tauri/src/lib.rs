@@ -1,4 +1,4 @@
-use serde::Serialize;
+﻿use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -231,14 +231,14 @@ fn lan_info_impl() -> LanInfo {
 }
 
 #[tauri::command]
-fn lan_info() -> LanInfo {
+async fn lan_info() -> LanInfo {
     lan_info_impl()
 }
 
 const FIREWALL_RULE: &str = "BBR Muiltiplayer Host (TCP 8080)";
 
 #[tauri::command]
-fn firewall_status() -> bool {
+async fn firewall_status() -> bool {
     let script = format!(
         "if (Get-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -ErrorAction SilentlyContinue) {{ 'YES' }}"
     );
@@ -248,7 +248,7 @@ fn firewall_status() -> bool {
 }
 
 #[tauri::command]
-fn enable_lan_access() -> Result<String, String> {
+async fn enable_lan_access() -> Result<String, String> {
     // Elevation happens in a child powershell (UAC prompt); '' escapes quotes
     // inside the single-quoted -Command argument.
     let script = format!(
@@ -256,9 +256,9 @@ fn enable_lan_access() -> Result<String, String> {
     );
     let out = run_text("powershell", &["-NoProfile", "-Command", &script], None)?;
     if out.contains("LAUNCHED") {
-        Ok("Windows will ask for permission — click Yes. The LAN tile turns green automatically.".to_string())
+        Ok("Windows will ask for permission â€” click Yes. The LAN tile turns green automatically.".to_string())
     } else {
-        Err("Permission was declined — click Enable again and choose Yes so players can connect.".to_string())
+        Err("Permission was declined â€” click Enable again and choose Yes so players can connect.".to_string())
     }
 }
 
@@ -287,7 +287,7 @@ struct LiveStatus {
 }
 
 #[tauri::command]
-fn service_status() -> LiveStatus {
+async fn service_status() -> LiveStatus {
     LiveStatus {
         flask: local_port_open(8080),
         agent: local_port_open(28999),
@@ -295,29 +295,29 @@ fn service_status() -> LiveStatus {
 }
 
 #[tauri::command]
-fn install_python() -> Result<String, String> {
+async fn install_python() -> Result<String, String> {
     let script = "$u='https://www.python.org/ftp/python/3.14.3/python-3.14.3-amd64.exe'; $d=Join-Path $env:TEMP 'python_setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
     let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
     if out.contains("LAUNCHED") {
-        Ok("Python installer launched — click 'Install Now' and keep the defaults. The check turns green automatically.".to_string())
+        Ok("Python installer launched â€” click 'Install Now' and keep the defaults. The check turns green automatically.".to_string())
     } else {
         Err(format!("Could not download/launch the Python installer: {out}"))
     }
 }
 
 #[tauri::command]
-fn install_vigembus() -> Result<String, String> {
+async fn install_vigembus() -> Result<String, String> {
     let script = "$u='https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe'; $d=Join-Path $env:TEMP 'ViGEmBus_Setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
     let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
     if out.contains("LAUNCHED") {
-        Ok("ViGEmBus installer launched — finish its wizard (accept the driver prompt), the check turns green automatically.".to_string())
+        Ok("ViGEmBus installer launched â€” finish its wizard (accept the driver prompt), the check turns green automatically.".to_string())
     } else {
         Err(format!("Could not download/launch the ViGEmBus installer: {out}"))
     }
 }
 
 #[tauri::command]
-fn install_vgamepad() -> Result<String, String> {
+async fn install_vgamepad() -> Result<String, String> {
     // Deliberately NOT hidden: a visible console shows pip progress, and any
     // elevation prompt from the bundled driver setup stays clickable.
     let pyp = py_program();
@@ -335,11 +335,11 @@ fn install_vgamepad() -> Result<String, String> {
     ]);
     cmd.stdin(Stdio::null());
     cmd.spawn().map_err(|e| format!("Could not start pip: {e}"))?;
-    Ok("Installing vgamepad in a console window — the check turns green automatically when it finishes.".to_string())
+    Ok("Installing vgamepad in a console window â€” the check turns green automatically when it finishes.".to_string())
 }
 
 #[tauri::command]
-fn game_status() -> bool {
+async fn game_status() -> bool {
     run_text(
         "tasklist",
         &["/FI", "IMAGENAME eq PurpleWindowsStore.exe", "/NH"],
@@ -356,7 +356,7 @@ struct Connectivity {
 }
 
 #[tauri::command]
-fn connectivity(signal_url: String) -> Connectivity {
+async fn connectivity(signal_url: String) -> Connectivity {
     let internet = tcp_reachable("1.1.1.1", 443);
     let trimmed = signal_url.trim();
     let is_https = trimmed.starts_with("https://");
@@ -375,7 +375,7 @@ fn connectivity(signal_url: String) -> Connectivity {
 }
 
 #[tauri::command]
-fn check_environment(game_exe: String) -> EnvStatus {
+async fn check_environment(game_exe: String) -> EnvStatus {
     let pyp = py_program();
     let python = check_command(&pyp, &["-3", "--version"]);
 
@@ -589,7 +589,7 @@ fn stop_services(state: tauri::State<'_, Mutex<ProcessState>>) -> Result<String,
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    // cmd `start` splits URLs at `&`, dropping query params — use the opener
+    // cmd `start` splits URLs at `&`, dropping query params â€” use the opener
     // plugin, which passes the full URL to the default browser.
     tauri_plugin_opener::open_url(&url, None::<&str>)
         .map_err(|e| format!("Could not open URL: {e}"))

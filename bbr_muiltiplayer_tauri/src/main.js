@@ -237,8 +237,9 @@ function applyMode(next) {
   if (uiState === "running" || uiState === "partial") fillUrlsFromFields();
   if (local) {
     hideModal("net");
-    paintLan(); // instant paint from cached values — no waiting
-    scanLan(); // silent background re-scan in case the network changed
+    // Pure UI switch — no commands run here. The display paints from the
+    // startup pre-warm cache; the authoritative detection happens on Start.
+    paintLan();
   }
   setModeBusy(null);
   if (lastEnv) renderChecks(lastEnv);
@@ -370,6 +371,7 @@ async function toggleServices() {
       log(`Host page: ${lastHostUrl}`);
       log(`Invite: ${lastPlayerUrl}`);
       setUiState("running");
+      if (mode === "local") scanLan(); // sync the address display + LAN tile with what Start detected
     } catch (error) {
       log(`Start failed: ${error}`);
       showModal("service", "err", "Start failed", String(error));
@@ -411,7 +413,7 @@ function fillUrlsFromFields() {
 
 async function checkConnectivity() {
   if (mode === "local") {
-    scanLan();
+    // No background scanning in local mode — detection runs on Start.
     return;
   }
   let net;
