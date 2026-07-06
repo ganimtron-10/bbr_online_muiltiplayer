@@ -62,6 +62,23 @@ let installWatch = null;
 let modalKind = "";
 let modalConfirmFn = null;
 
+// If startup code ever crashes, never leave a frozen splash hiding the error.
+window.addEventListener("error", (event) => {
+  try {
+    document.querySelector("#splash")?.remove();
+    log(`Startup error: ${event.message} (${event.filename}:${event.lineno})`);
+  } catch {
+    /* the page is too broken to report; the splash removal above still ran */
+  }
+});
+window.addEventListener("unhandledrejection", (event) => {
+  try {
+    log(`Unhandled error: ${event.reason}`);
+  } catch {
+    /* ignore */
+  }
+});
+
 loadSettings();
 applyMode(mode);
 
