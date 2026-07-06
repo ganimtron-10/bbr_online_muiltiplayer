@@ -479,9 +479,7 @@ async function checkEnvironment(quiet) {
 }
 
 const INSTALL_COMMANDS = {
-  python: "install_python",
   vigembus: "install_vigembus",
-  vgamepad: "install_vgamepad",
   lan: "enable_lan_access"
 };
 
@@ -509,11 +507,11 @@ function watchInstall() {
   installWatch = setInterval(async () => {
     ticks += 1;
     await checkEnvironment(true);
-    const done = lastEnv && lastEnv.python.ok && lastEnv.vigem.ok && lastEnv.vgamepad.ok;
+    const done = lastEnv && lastEnv.vigem.ok && lastEnv.vgamepad.ok;
     if (done || ticks >= 40) {
       clearInterval(installWatch);
       installWatch = null;
-      if (done) log("Install complete — Python and driver checks are green.");
+      if (done) log("Install complete — driver checks are green.");
     }
   }, 6000);
 }
@@ -597,12 +595,11 @@ async function copyInvite() {
 }
 
 function renderChecks(status) {
-  const pythonOk = status.python.ok;
   const rows = [
-    ["Python", status.python, "python"],
+    ["Python", status.python, null],
     ["Local web app", status.local_web, null],
     ["ViGEmBus", status.vigem, "vigembus"],
-    ["vgamepad", status.vgamepad, "vgamepad"],
+    ["vgamepad", status.vgamepad, null],
     ["Game", status.game_exe, null]
   ];
   if (mode === "local") {
@@ -624,12 +621,8 @@ function renderChecks(status) {
       const cls = item.wait ? "wait" : item.ok ? "ok" : "";
       let installBtn = "";
       if (!item.ok && install) {
-        // Python is the prerequisite: everything else installs after it.
-        const gated = install !== "python" && install !== "lan" && !pythonOk;
         const label = install === "lan" ? "Enable" : "Install";
-        installBtn = gated
-          ? `<button class="tile-install" disabled title="Install Python first">Needs Python</button>`
-          : `<button class="tile-install" data-install="${install}">${label}</button>`;
+        installBtn = `<button class="tile-install" data-install="${install}">${label}</button>`;
       }
       // Driver stuck half-installed: a restart finishes it, not another
       // install — a pulsing icon next to the title opens the restart modal.
