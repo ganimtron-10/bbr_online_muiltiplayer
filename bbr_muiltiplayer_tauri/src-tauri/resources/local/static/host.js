@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 
 const roomCode = getRoomCode();
+const LAN_MODE = new URL(location.href).searchParams.get("lan") === "1";
+const QUALITY_KEY = LAN_MODE ? "bbr.qualityMode.lan" : "bbr.qualityMode";
 const peers = new Map();
 let socket = null;
 let localStream = null;
@@ -8,6 +10,14 @@ let inputAgent = null;
 let inviteUrl = "";
 
 const QUALITY_PROFILES = {
+  lanUltra: {
+    label: "LAN Ultra - same Wi-Fi",
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    bitrate: 8000000,
+    relayedBitrate: 6000000
+  },
   mobile: {
     label: "Mobile data - fastest",
     width: 854,
@@ -90,6 +100,7 @@ function hideModal() {
 
 function showQualityToast() {
   const text = {
+    lanUltra: "LAN Ultra: full 1080p 60 FPS for same-network play.",
     mobile: "Mobile data: lower bitrate and 30 FPS for less steering delay.",
     balanced: "Balanced: clearer video with moderate latency.",
     wifi: "Wi-Fi sharp: best picture for strong low-lag connections."
@@ -130,14 +141,20 @@ els.hostName.value = defaultHostName();
 els.hostName.addEventListener("change", () => {
   localStorage.setItem("bbr.hostName", els.hostName.value.trim());
 });
-els.qualityMode.value = localStorage.getItem("bbr.qualityMode") || "mobile";
+if (LAN_MODE) {
+  const lanOption = document.createElement("option");
+  lanOption.value = "lanUltra";
+  lanOption.textContent = "LAN Ultra - 1080p60";
+  els.qualityMode.prepend(lanOption);
+}
+els.qualityMode.value = localStorage.getItem(QUALITY_KEY) || (LAN_MODE ? "lanUltra" : "mobile");
 const qualityControl = els.qualityMode.closest(".field-label");
 qualityControl.addEventListener("mouseenter", () => showQualityToast());
 qualityControl.addEventListener("mouseleave", hideQualityToast);
 els.qualityMode.addEventListener("focus", () => showQualityToast());
 els.qualityMode.addEventListener("blur", hideQualityToast);
 els.qualityMode.addEventListener("change", () => {
-  localStorage.setItem("bbr.qualityMode", els.qualityMode.value);
+  localStorage.setItem(QUALITY_KEY, els.qualityMode.value);
   const profile = selectedQuality();
   showQualityToast();
   log(
