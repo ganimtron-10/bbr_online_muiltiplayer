@@ -17,7 +17,12 @@
       <aside class="sidebar">
         <div>
           <h1>BBR Muiltiplayer Host</h1>
-          <p class="subtle">Host split-screen races online from this PC.</p>
+          <p class="subtle" id="appTagline">Host split-screen races online from this PC.</p>
+        </div>
+
+        <div class="mode-toggle">
+          <button id="modeOnline" type="button" class="mode-btn active">🌐 Online</button>
+          <button id="modeLocal" type="button" class="mode-btn">📶 Local</button>
         </div>
 
         <label>
@@ -25,9 +30,15 @@
           <input id="gameExe" spellcheck="false" readonly />
         </label>
 
-        <label>
+        <label id="signalField">
           Signal server
           <input id="signalUrl" spellcheck="false" readonly />
+        </label>
+
+        <label id="lanField" class="hidden">
+          Local address (players connect here)
+          <input id="lanAddress" spellcheck="false" readonly value="Detecting…" />
+          <small class="hint">Connect all players to the same Wi-Fi or hotspot as this PC.</small>
         </label>
 
         <label>
@@ -113,7 +124,10 @@
       <div class="modal-card" id="modalCard">
         <h3 id="modalTitle">Warning</h3>
         <p id="modalText"></p>
-        <button id="modalOk">OK</button>
+        <div class="modal-actions">
+          <button id="modalOk">OK</button>
+          <button id="modalCancel" class="secondary hidden">Cancel</button>
+        </div>
       </div>
     </div>
 
