@@ -206,6 +206,71 @@ fn build_urls(room: &str, signal: &str, lan_ip: Option<&str>) -> (String, String
     }
 }
 
+#[derive(Serialize, Clone)]
+struct LanInfo {
+    ip: Option<String>,
+    label: String,
+}
+
+fn lan_info_impl() -> LanInfo {
+    let out = run_text(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq 'Up' } | ForEach-Object { foreach ($a in $_.IPv4Address) { \"$($a.IPAddress)|$($_.InterfaceAlias)\" } }",
+        ],
+        None,
+    )
+    .unwrap_or_default();
+    let candidates: Vec<(String, String)> = out
+        .lines()
+        .filter_map(|line| {
+            let (ip, alias) = line.trim().split_once('|')?;
+            Some((ip.trim().to_string(), alias.trim().to_string()))
+        })
+        .collect();
+    match pick_lan_ip(&candidates) {
+        Some((ip, label)) => LanInfo { ip: Some(ip), label },
+        None => LanInfo {
+            ip: None,
+            label: "No network detected".to_string(),
+        },
+    }
+}
+
+#[tauri::command]
+fn lan_info() -> LanInfo {
+    lan_info_impl()
+}
+
+const FIREWALL_RULE: &str = "BBR Muiltiplayer Host (TCP 8080)";
+
+#[tauri::command]
+fn firewall_status() -> bool {
+    let script = format!(
+        "if (Get-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -ErrorAction SilentlyContinue) {{ 'YES' }}"
+    );
+    run_text("powershell", &["-NoProfile", "-Command", &script], None)
+        .map(|s| s.contains("YES"))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn enable_lan_access() -> Result<String, String> {
+    // Elevation happens in a child powershell (UAC prompt); '' escapes quotes
+    // inside the single-quoted -Command argument.
+    let script = format!(
+        "try {{ Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-WindowStyle','Hidden','-Command','New-NetFirewallRule -DisplayName ''{FIREWALL_RULE}'' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 | Out-Null' -ErrorAction Stop; 'LAUNCHED' }} catch {{ \"CANCELLED: $($_.Exception.Message)\" }}"
+    );
+    let out = run_text("powershell", &["-NoProfile", "-Command", &script], None)?;
+    if out.contains("LAUNCHED") {
+        Ok("Windows will ask for permission — click Yes. The LAN tile turns green automatically.".to_string())
+    } else {
+        Err("Permission was declined — click Enable again and choose Yes so players can connect.".to_string())
+    }
+}
+
 fn local_port_open(port: u16) -> bool {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -560,7 +625,10 @@ pub fn run() {
             game_status,
             install_python,
             install_vigembus,
-            install_vgamepad
+            install_vgamepad,
+            lan_info,
+            firewall_status,
+            enable_lan_access
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
