@@ -59,7 +59,7 @@ let lanDetecting = false;
 let lanScanned = false;
 let lanSeq = 0;
 let lastEnv = null;
-let envWatch = null;
+let installWatch = null;
 let modalKind = "";
 let modalConfirmFn = null;
 
@@ -93,13 +93,6 @@ els.copyInviteBtn.addEventListener("click", copyInvite);
 
 els.modeOnline.addEventListener("click", () => requestMode("online"));
 els.modeLocal.addEventListener("click", () => requestMode("local"));
-
-// Coming back from an installer wizard? Re-check immediately, not in 8s.
-window.addEventListener("focus", () => {
-  if (!allEnvOk() && uiState !== "running" && uiState !== "partial") {
-    checkEnvironment(true);
-  }
-});
 
 els.roomCode.addEventListener("change", saveSettings);
 els.hostName.addEventListener("change", () => {
@@ -456,11 +449,7 @@ function regenerateRoomCode() {
   log(`New room code: ${els.roomCode.value}`);
 }
 
-let envChecking = false;
-
 async function checkEnvironment(quiet) {
-  if (envChecking) return;
-  envChecking = true;
   saveSettings();
   els.checkBtn.className = "busy";
   els.checkBtn.textContent = "Checking…";
@@ -484,29 +473,7 @@ async function checkEnvironment(quiet) {
     els.checkBtn.className = "";
     els.checkBtn.textContent = "Check";
     els.checkBtn.disabled = false;
-    envChecking = false;
   }
-  if (!allEnvOk()) ensureEnvWatch();
-}
-
-function allEnvOk() {
-  return Boolean(lastEnv) && Object.values(lastEnv).every((item) => item.ok);
-}
-
-// While anything is missing, quietly re-check so installs done outside the
-// app (Python wizard, BBR Manager, driver setup) turn green without a
-// restart. Stops completely once everything is ready — no churn during play.
-function ensureEnvWatch() {
-  if (envWatch || allEnvOk()) return;
-  envWatch = setInterval(async () => {
-    if (uiState === "running" || uiState === "partial" || uiState === "starting" || uiState === "stopping") return;
-    await checkEnvironment(true);
-    if (allEnvOk()) {
-      clearInterval(envWatch);
-      envWatch = null;
-      log("All requirements detected — you're ready to Start.");
-    }
-  }, 8000);
 }
 
 const INSTALL_COMMANDS = {
@@ -525,13 +492,28 @@ async function startInstall(kind, button) {
     const message = await invoke(command);
     log(message);
     if (kind === "lan") watchFirewall();
-    else ensureEnvWatch();
+    else watchInstall();
   } catch (error) {
     log(`Install failed: ${error}`);
     showModal("install", "err", "Install failed", String(error));
     button.disabled = false;
     button.textContent = kind === "lan" ? "Enable" : "Install";
   }
+}
+
+function watchInstall() {
+  if (installWatch) return;
+  let ticks = 0;
+  installWatch = setInterval(async () => {
+    ticks += 1;
+    await checkEnvironment(true);
+    const done = lastEnv && lastEnv.python.ok && lastEnv.vigem.ok && lastEnv.vgamepad.ok;
+    if (done || ticks >= 40) {
+      clearInterval(installWatch);
+      installWatch = null;
+      if (done) log("Install complete — Python and driver checks are green.");
+    }
+  }, 6000);
 }
 
 function watchFirewall() {
