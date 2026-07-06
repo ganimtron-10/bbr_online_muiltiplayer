@@ -1,4 +1,5 @@
 ﻿use serde::Serialize;
+use tauri::Manager;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -116,39 +117,29 @@ fn write_bundled_local_web() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn check_command(program: &str, args: &[&str]) -> Check {
-    match run_text(program, args, None) {
-        Ok(text) if !text.is_empty() => Check {
-            ok: true,
-            message: text.lines().next().unwrap_or("OK").to_string(),
-        },
-        Ok(_) => Check {
-            ok: true,
-            message: "OK".to_string(),
-        },
-        Err(e) => Check {
-            ok: false,
-            message: e,
-        },
-    }
-}
-
-fn py_program() -> String {
-    // Prefer the launcher on PATH; fall back to the per-user install location,
-    // because a freshly installed Python is not in this process's PATH yet.
-    if run_text("py", &["-3", "--version"], None)
-        .map(|s| s.contains("Python"))
-        .unwrap_or(false)
-    {
-        return "py".to_string();
-    }
-    if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        let candidate = format!("{base}\\Programs\\Python\\Launcher\\py.exe");
-        if Path::new(&candidate).is_file() {
-            return candidate;
+// Resources live under resource_dir() in installed builds; during `tauri dev`
+// resolution can differ, so fall back to the source tree. parts is the path
+// under resources/, e.g. ["python-runtime", "python.exe"].
+fn bundled_resource(app: &tauri::AppHandle, parts: &[&str]) -> Result<PathBuf, String> {
+    let rel: PathBuf = parts.iter().collect();
+    if let Ok(dir) = app.path().resource_dir() {
+        let p = dir.join("resources").join(&rel);
+        if p.exists() {
+            return Ok(p);
         }
     }
-    "py".to_string()
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join(&rel);
+    if dev.exists() {
+        return Ok(dev);
+    }
+    Err(format!(
+        "Bundled resource missing ({}) — run prepare-python.ps1 in bbr_muiltiplayer_tauri.",
+        rel.display()
+    ))
+}
+
+fn bundled_python(app: &tauri::AppHandle) -> Result<String, String> {
+    bundled_resource(app, &["python-runtime", "python.exe"]).map(|p| p.to_string_lossy().to_string())
 }
 
 fn is_private_ipv4(ip: &str) -> bool {
@@ -270,9 +261,9 @@ async fn enable_lan_access() -> Result<String, String> {
     );
     let out = run_text("powershell", &["-NoProfile", "-Command", &script], None)?;
     if out.contains("LAUNCHED") {
-        Ok("Windows will ask for permission â€” click Yes. The LAN tile turns green automatically.".to_string())
+        Ok("Windows will ask for permission — click Yes. The LAN tile turns green automatically.".to_string())
     } else {
-        Err("Permission was declined â€” click Enable again and choose Yes so players can connect.".to_string())
+        Err("Permission was declined — click Enable again and choose Yes so players can connect.".to_string())
     }
 }
 
@@ -309,47 +300,18 @@ async fn service_status() -> LiveStatus {
 }
 
 #[tauri::command]
-async fn install_python() -> Result<String, String> {
-    let script = "$u='https://www.python.org/ftp/python/3.14.3/python-3.14.3-amd64.exe'; $d=Join-Path $env:TEMP 'python_setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
-    let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
+async fn install_vigembus(app: tauri::AppHandle) -> Result<String, String> {
+    let setup = bundled_resource(&app, &["vigembus", "ViGEmBus_Setup.exe"])?;
+    // Start-Process handles the UAC elevation prompt; a direct spawn would
+    // fail with ERROR_ELEVATION_REQUIRED.
+    let path = setup.to_string_lossy().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{path}'; 'LAUNCHED'");
+    let out = run_text("powershell", &["-NoProfile", "-Command", &script], None)?;
     if out.contains("LAUNCHED") {
-        Ok("Python installer launched â€” click 'Install Now' and keep the defaults. The check turns green automatically.".to_string())
+        Ok("ViGEmBus installer launched — finish its wizard (accept the driver prompt), the check turns green automatically.".to_string())
     } else {
-        Err(format!("Could not download/launch the Python installer: {out}"))
+        Err(format!("Could not launch the bundled ViGEmBus installer: {out}"))
     }
-}
-
-#[tauri::command]
-async fn install_vigembus() -> Result<String, String> {
-    let script = "$u='https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe'; $d=Join-Path $env:TEMP 'ViGEmBus_Setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
-    let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
-    if out.contains("LAUNCHED") {
-        Ok("ViGEmBus installer launched â€” finish its wizard (accept the driver prompt), the check turns green automatically.".to_string())
-    } else {
-        Err(format!("Could not download/launch the ViGEmBus installer: {out}"))
-    }
-}
-
-#[tauri::command]
-async fn install_vgamepad() -> Result<String, String> {
-    // Deliberately NOT hidden: a visible console shows pip progress, and any
-    // elevation prompt from the bundled driver setup stays clickable.
-    let pyp = py_program();
-    let script_path = std::env::temp_dir().join("bbr_install_vgamepad.cmd");
-    let script = format!(
-        "@echo off\r\n\"{pyp}\" -3 -m pip install vgamepad\r\necho.\r\necho Done - you can close this window.\r\npause\r\n"
-    );
-    fs::write(&script_path, script).map_err(|e| format!("Could not write install script: {e}"))?;
-    let mut cmd = Command::new("cmd");
-    cmd.args([
-        "/C",
-        "start",
-        "vgamepad install",
-        &script_path.to_string_lossy(),
-    ]);
-    cmd.stdin(Stdio::null());
-    cmd.spawn().map_err(|e| format!("Could not start pip: {e}"))?;
-    Ok("Installing vgamepad in a console window â€” the check turns green automatically when it finishes.".to_string())
 }
 
 #[tauri::command]
@@ -389,9 +351,21 @@ async fn connectivity(signal_url: String) -> Connectivity {
 }
 
 #[tauri::command]
-async fn check_environment(game_exe: String) -> EnvStatus {
-    let pyp = py_program();
-    let python = check_command(&pyp, &["-3", "--version"]);
+async fn check_environment(app: tauri::AppHandle, game_exe: String) -> EnvStatus {
+    let python = match bundled_python(&app) {
+        Ok(p) => {
+            let ver = run_text(&p, &["--version"], None).unwrap_or_default();
+            Check {
+                ok: true,
+                message: if ver.is_empty() {
+                    "Bundled inside app".to_string()
+                } else {
+                    format!("Bundled inside app ({})", ver.lines().next().unwrap_or("").trim())
+                },
+            }
+        }
+        Err(e) => Check { ok: false, message: e },
+    };
 
     let local_web = Check {
         ok: true,
@@ -408,18 +382,20 @@ async fn check_environment(game_exe: String) -> EnvStatus {
         },
     };
 
-    let vgamepad_text = run_text(
-        &pyp,
-        &[
-            "-3",
-            "-c",
-            // The success marker is concatenated at runtime: Python tracebacks
-            // echo this source line, so a literal marker would appear in the
-            // FAILURE output too and fool the contains() check below.
-            "import vgamepad as vg; p=vg.VX360Gamepad(); p.update(); print('VGAMEPAD_' + 'READY')",
-        ],
-        None,
-    );
+    let vgamepad_text = match bundled_python(&app) {
+        Ok(p) => run_text(
+            &p,
+            &[
+                "-c",
+                // The success marker is concatenated at runtime: Python tracebacks
+                // echo this source line, so a literal marker would appear in the
+                // FAILURE output too and fool the contains() check below.
+                "import vgamepad as vg; p=vg.VX360Gamepad(); p.update(); print('VGAMEPAD_' + 'READY')",
+            ],
+            None,
+        ),
+        Err(e) => Err(e),
+    };
     let vgamepad = match vgamepad_text {
         Ok(text) if text.contains("VGAMEPAD_READY") => Check {
             ok: true,
@@ -492,6 +468,7 @@ async fn check_environment(game_exe: String) -> EnvStatus {
 
 #[tauri::command]
 fn start_services(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Mutex<ProcessState>>,
     signal_url: String,
     room: String,
@@ -544,7 +521,7 @@ fn start_services(
     let local_web_dir = write_bundled_local_web()?;
     let local_web_dir_text = local_web_dir.to_string_lossy().to_string();
 
-    let pyp = py_program();
+    let pyp = bundled_python(&app)?;
     // Always restart Flask so PUBLIC_URL / LAN_MODE match the selected mode.
     if let Some(mut child) = guard.flask.take() {
         let _ = child.kill();
@@ -552,7 +529,7 @@ fn start_services(
     kill_port(8080);
     let flask_msg = {
         let mut cmd = Command::new(&pyp);
-        cmd.args(["-3", "app.py"])
+        cmd.args(["app.py"])
             .current_dir(&local_web_dir_text)
             .env("PORT", "8080")
             .env("PUBLIC_URL", &public_url)
@@ -583,7 +560,6 @@ fn start_services(
     let mut agent_cmd = Command::new(&pyp);
     agent_cmd
         .args([
-            "-3",
             &agent_path_text,
             "--mode",
             "gamepad",
@@ -628,7 +604,7 @@ fn stop_services(state: tauri::State<'_, Mutex<ProcessState>>) -> Result<String,
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    // cmd `start` splits URLs at `&`, dropping query params â€” use the opener
+    // cmd `start` splits URLs at `&`, dropping query params — use the opener
     // plugin, which passes the full URL to the default browser.
     tauri_plugin_opener::open_url(&url, None::<&str>)
         .map_err(|e| format!("Could not open URL: {e}"))
@@ -694,9 +670,7 @@ pub fn run() {
             service_status,
             connectivity,
             game_status,
-            install_python,
             install_vigembus,
-            install_vgamepad,
             lan_info,
             firewall_status,
             enable_lan_access,
