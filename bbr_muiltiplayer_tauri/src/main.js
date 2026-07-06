@@ -21,6 +21,13 @@ const els = {
   modalTitle: document.querySelector("#modalTitle"),
   modalText: document.querySelector("#modalText"),
   modalOk: document.querySelector("#modalOk"),
+  modalCancel: document.querySelector("#modalCancel"),
+  modeOnline: document.querySelector("#modeOnline"),
+  modeLocal: document.querySelector("#modeLocal"),
+  signalField: document.querySelector("#signalField"),
+  lanField: document.querySelector("#lanField"),
+  lanAddress: document.querySelector("#lanAddress"),
+  appTagline: document.querySelector("#appTagline"),
   log: document.querySelector("#log")
 };
 
@@ -45,8 +52,14 @@ let lastHostUrl = "";
 let lastPlayerUrl = "";
 let lastNet = { internet: true, signal: true };
 let gameRunning = false;
+let mode = localStorage.getItem("mode") === "local" ? "local" : "online";
+let lastLan = { ip: null, label: "" };
+let firewallOk = false;
+let lastEnv = null;
+let installWatch = null;
 
 loadSettings();
+applyMode(mode);
 
 els.checkBtn.addEventListener("click", checkEnvironment);
 els.toggleBtn.addEventListener("click", toggleServices);
@@ -54,6 +67,9 @@ els.launchBtn.addEventListener("click", launchGame);
 els.regenRoomBtn.addEventListener("click", regenerateRoomCode);
 els.openHostBtn.addEventListener("click", () => openUrl(lastHostUrl));
 els.copyInviteBtn.addEventListener("click", copyInvite);
+
+els.modeOnline.addEventListener("click", () => requestMode("online"));
+els.modeLocal.addEventListener("click", () => requestMode("local"));
 
 els.roomCode.addEventListener("change", saveSettings);
 els.hostName.addEventListener("change", () => {
@@ -66,19 +82,29 @@ els.hostName.addEventListener("change", () => {
 });
 
 let modalKind = "";
-els.modalOk.addEventListener("click", hideModal);
+let modalConfirmFn = null;
+els.modalOk.addEventListener("click", () => {
+  const run = modalConfirmFn;
+  hideModal();
+  if (run) run();
+});
+els.modalCancel.addEventListener("click", () => hideModal());
 
-function showModal(kind, tone, title, text) {
+function showModal(kind, tone, title, text, confirmFn = null) {
   modalKind = kind;
+  modalConfirmFn = confirmFn;
   els.modalCard.className = `modal-card ${tone}`;
   els.modalTitle.textContent = title;
   els.modalText.textContent = text;
+  els.modalOk.textContent = confirmFn ? "Yes" : "OK";
+  els.modalCancel.classList.toggle("hidden", !confirmFn);
   els.modal.classList.remove("hidden");
 }
 
 function hideModal(kind) {
   if (typeof kind === "string" && kind && modalKind !== kind) return;
   modalKind = "";
+  modalConfirmFn = null;
   els.modal.classList.add("hidden");
 }
 
@@ -134,6 +160,76 @@ function saveSettings() {
 
 function hostNameValue() {
   return els.hostName.value.trim() || defaults.hostName;
+}
+
+function requestMode(next) {
+  if (next === mode) return;
+  if (uiState === "running" || uiState === "partial" || uiState === "starting") {
+    showModal(
+      "mode",
+      "warn",
+      "Switch mode?",
+      "Services will stop and all players will disconnect.",
+      async () => {
+        await stopForModeSwitch();
+        applyMode(next);
+      }
+    );
+    return;
+  }
+  applyMode(next);
+}
+
+async function stopForModeSwitch() {
+  setUiState("stopping");
+  try {
+    log(await invoke("stop_services"));
+  } catch (error) {
+    log(`Stop failed: ${error}`);
+  }
+  clearUrls();
+  els.summary.textContent = "Services stopped";
+  setUiState("stopped");
+}
+
+function applyMode(next) {
+  mode = next;
+  localStorage.setItem("mode", mode);
+  const local = mode === "local";
+  els.modeOnline.classList.toggle("active", !local);
+  els.modeLocal.classList.toggle("active", local);
+  els.signalField.classList.toggle("hidden", local);
+  els.lanField.classList.toggle("hidden", !local);
+  els.appTagline.textContent = local
+    ? "Host split-screen races on your Wi-Fi or hotspot — no internet needed."
+    : "Host split-screen races online from this PC.";
+  clearUrls();
+  if (uiState === "running" || uiState === "partial") fillUrlsFromFields();
+  if (local) {
+    hideModal("net");
+    refreshLan();
+  }
+  if (lastEnv) renderChecks(lastEnv);
+  log(local
+    ? "Local offline mode: players join over your Wi-Fi/hotspot."
+    : "Online mode: players join over the internet.");
+}
+
+async function refreshLan() {
+  try {
+    lastLan = await invoke("lan_info");
+  } catch {
+    return;
+  }
+  els.lanAddress.value = lastLan.ip
+    ? `http://${lastLan.ip}:8080  (${lastLan.label})`
+    : "No network detected — connect to Wi-Fi or hotspot";
+  try {
+    firewallOk = await invoke("firewall_status");
+  } catch {
+    firewallOk = false;
+  }
+  if (lastEnv) renderChecks(lastEnv);
 }
 
 function setUiState(next, status) {
@@ -214,7 +310,8 @@ async function toggleServices() {
     try {
       const result = await invoke("start_services", {
         signalUrl: els.signalUrl.value.trim(),
-        room: els.roomCode.value.trim().toUpperCase()
+        room: els.roomCode.value.trim().toUpperCase(),
+        mode
       });
       lastHostUrl = `${result.host_url}&name=${encodeURIComponent(hostNameValue())}`;
       lastPlayerUrl = result.player_url;
@@ -248,11 +345,18 @@ function clearUrls() {
 
 function fillUrlsFromFields() {
   if (lastHostUrl) return;
-  const signal = els.signalUrl.value.trim().replace(/\/$/, "");
   const room = els.roomCode.value.trim().toUpperCase();
-  if (!signal || !room) return;
-  lastHostUrl = `http://127.0.0.1:8080/host/${room}?signal=${signal}&name=${encodeURIComponent(hostNameValue())}`;
-  lastPlayerUrl = `${signal}/play/${room}`;
+  if (!room) return;
+  if (mode === "local") {
+    if (!lastLan.ip) return;
+    lastHostUrl = `http://127.0.0.1:8080/host/${room}?signal=http://127.0.0.1:8080&lan=1&name=${encodeURIComponent(hostNameValue())}`;
+    lastPlayerUrl = `http://${lastLan.ip}:8080/play/${room}`;
+  } else {
+    const signal = els.signalUrl.value.trim().replace(/\/$/, "");
+    if (!signal) return;
+    lastHostUrl = `http://127.0.0.1:8080/host/${room}?signal=${signal}&name=${encodeURIComponent(hostNameValue())}`;
+    lastPlayerUrl = `${signal}/play/${room}`;
+  }
   els.hostUrl.textContent = lastHostUrl;
   els.playerUrl.textContent = lastPlayerUrl;
   els.openHostBtn.disabled = false;
@@ -261,6 +365,10 @@ function fillUrlsFromFields() {
 }
 
 async function checkConnectivity() {
+  if (mode === "local") {
+    refreshLan();
+    return;
+  }
   let net;
   try {
     net = await invoke("connectivity", { signalUrl: els.signalUrl.value.trim() });
@@ -296,9 +404,6 @@ function regenerateRoomCode() {
   log(`New room code: ${els.roomCode.value}`);
 }
 
-let lastEnv = null;
-let installWatch = null;
-
 async function checkEnvironment(quiet) {
   saveSettings();
   els.checkBtn.className = "busy";
@@ -329,23 +434,25 @@ async function checkEnvironment(quiet) {
 const INSTALL_COMMANDS = {
   python: "install_python",
   vigembus: "install_vigembus",
-  vgamepad: "install_vgamepad"
+  vgamepad: "install_vgamepad",
+  lan: "enable_lan_access"
 };
 
 async function startInstall(kind, button) {
   const command = INSTALL_COMMANDS[kind];
   if (!command) return;
   button.disabled = true;
-  button.textContent = "Installing…";
+  button.textContent = kind === "lan" ? "Waiting…" : "Installing…";
   try {
     const message = await invoke(command);
     log(message);
-    watchInstall();
+    if (kind === "lan") watchFirewall();
+    else watchInstall();
   } catch (error) {
     log(`Install failed: ${error}`);
     showModal("install", "err", "Install failed", String(error));
     button.disabled = false;
-    button.textContent = "Install";
+    button.textContent = kind === "lan" ? "Enable" : "Install";
   }
 }
 
@@ -362,6 +469,18 @@ function watchInstall() {
       if (done) log("Install complete — Python and driver checks are green.");
     }
   }, 6000);
+}
+
+function watchFirewall() {
+  let ticks = 0;
+  const timer = setInterval(async () => {
+    ticks += 1;
+    await refreshLan();
+    if (firewallOk || ticks >= 20) {
+      clearInterval(timer);
+      if (firewallOk) log("LAN access enabled — players can now connect.");
+    }
+  }, 3000);
 }
 
 async function pollGame() {
@@ -439,16 +558,27 @@ function renderChecks(status) {
     ["vgamepad", status.vgamepad, "vgamepad"],
     ["Game", status.game_exe, null]
   ];
+  if (mode === "local") {
+    const lanOk = Boolean(lastLan.ip) && firewallOk;
+    const message = !lastLan.ip
+      ? "Connect this PC to Wi-Fi or a hotspot"
+      : firewallOk
+        ? `Players can reach this PC (${lastLan.label})`
+        : "Click Enable so players can connect";
+    rows.push(["LAN access", { ok: lanOk, message }, lastLan.ip && !firewallOk ? "lan" : null]);
+  }
+  els.statusGrid.classList.toggle("six", rows.length === 6);
   els.statusGrid.innerHTML = rows
     .map(([name, item, install]) => {
       const cls = item.ok ? "ok" : "";
       let installBtn = "";
       if (!item.ok && install) {
         // Python is the prerequisite: everything else installs after it.
-        const gated = install !== "python" && !pythonOk;
+        const gated = install !== "python" && install !== "lan" && !pythonOk;
+        const label = install === "lan" ? "Enable" : "Install";
         installBtn = gated
           ? `<button class="tile-install" disabled title="Install Python first">Needs Python</button>`
-          : `<button class="tile-install" data-install="${install}">Install</button>`;
+          : `<button class="tile-install" data-install="${install}">${label}</button>`;
       }
       return `
         <div class="status-item ${item.ok ? "good" : ""}">
