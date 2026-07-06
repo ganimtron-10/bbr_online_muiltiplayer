@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BBR Muiltiplayer Host</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="splash">
+      <div id="splashAnim"></div>
+      <div class="splash-title">BBR Muiltiplayer Host</div>
+      <div class="splash-sub">by Someless Tricks</div>
+    </div>
+
+    <main class="shell">
+      <aside class="sidebar">
+        <div>
+          <h1>BBR Muiltiplayer Host</h1>
+          <p class="subtle">Host split-screen races online from this PC.</p>
+        </div>
+
+        <label>
+          Game executable
+          <input id="gameExe" spellcheck="false" readonly />
+        </label>
+
+        <label>
+          Signal server
+          <input id="signalUrl" spellcheck="false" readonly />
+        </label>
+
+        <label>
+          Your name (players will see it)
+          <input id="hostName" maxlength="24" spellcheck="false" />
+        </label>
+
+        <label>
+          Room code
+          <div class="room-row">
+            <input id="roomCode" maxlength="16" spellcheck="false" />
+            <button id="regenRoomBtn" type="button" class="secondary">Generate</button>
+          </div>
+        </label>
+
+        <div class="button-grid">
+          <button id="checkBtn">Check</button>
+          <button id="toggleBtn" class="secondary" disabled>…</button>
+          <button id="launchBtn" class="secondary wide">Launch Game</button>
+        </div>
+
+        <div class="version">Version 18.09.2001-1.0.3</div>
+        <div class="credits">
+          <strong>Someless Tricks</strong>
+          <span>Made with ❤ by <b>Someless</b></span>
+          <span>Huge thanks to everyone supporting the project — you keep these races alive. 🏁</span>
+        </div>
+      </aside>
+
+      <section class="workspace">
+        <section class="toolbar">
+          <div>
+            <h2>Host Session <span id="servicePill" class="pill off">…</span></h2>
+            <p id="summary" class="subtle">Waiting for setup check.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="openHostBtn" class="secondary" disabled>Open Host Page</button>
+            <button id="copyInviteBtn" disabled>Copy Invite</button>
+          </div>
+        </section>
+
+        <section class="status-grid" id="statusGrid">
+          <div class="status-item"><span class="dot wait"></span><strong>Python</strong><small>Not checked</small></div>
+          <div class="status-item"><span class="dot wait"></span><strong>ViGEmBus</strong><small>Not checked</small></div>
+          <div class="status-item"><span class="dot wait"></span><strong>vgamepad</strong><small>Not checked</small></div>
+          <div class="status-item"><span class="dot wait"></span><strong>Game</strong><small>Not checked</small></div>
+        </section>
+
+        <section class="links">
+          <div>
+            <span>Host page</span>
+            <code id="hostUrl">-</code>
+          </div>
+          <div>
+            <span>Player invite</span>
+            <code id="playerUrl">-</code>
+          </div>
+        </section>
+
+        <section class="run-list">
+          <div class="run-step">
+            <b>1</b>
+            <span>Start services</span>
+            <small>Bundled Flask web app + virtual controller agent</small>
+          </div>
+          <div class="run-step">
+            <b>2</b>
+            <span>Open host page</span>
+            <small>Connect server, connect input agent, share game window</small>
+          </div>
+          <div class="run-step">
+            <b>3</b>
+            <span>Launch game</span>
+            <small>Use split-screen mode; host is Player 1</small>
+          </div>
+        </section>
+
+        <pre id="log" class="log"></pre>
+      </section>
+    </main>
+
+    <div id="modal" class="modal hidden">
+      <div class="modal-card" id="modalCard">
+        <h3 id="modalTitle">Warning</h3>
+        <p id="modalText"></p>
+        <button id="modalOk">OK</button>
+      </div>
+    </div>
+
+    <script src="./lottie.min.js"></script>
+    <script src="./loading-anim.js"></script>
+    <script src="./main.js"></script>
+  </body>
+</html>

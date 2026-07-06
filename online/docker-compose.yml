@@ -1,0 +1,48 @@
+# BBR Online Multiplayer - docker-compose.yml
+# Routing/SSL is handled by Nginx Proxy Manager.
+# In NPM, point a Proxy Host at: bbr_online_muiltiplayer : 8000
+services:
+  bbr_online_muiltiplayer:
+    container_name: bbr_online_muiltiplayer
+    build: .
+    restart: always
+    expose:
+      - "8000"
+    environment:
+      # Change this to your real HTTPS domain on the VPS.
+      PUBLIC_URL: "https://2play.someless.top"
+      SECRET_KEY: "change-this-secret-key"
+      MAX_REMOTE_PLAYERS: "3"
+    volumes:
+      # Live-link app files so edits take effect after a container restart.
+      - ./app.py:/app/app.py
+      - ./static:/app/static
+      - ./templates:/app/templates
+    networks:
+      - nginx-proxy
+
+  # TURN relay so mobile-data players (carrier CGNAT) can reach the host when
+  # a direct WebRTC path is impossible. Host networking is required for the
+  # UDP relay port range. Firewall: 3478/udp+tcp, 49160-49200/udp.
+  coturn:
+    image: coturn/coturn:latest
+    container_name: bbr_coturn
+    restart: always
+    network_mode: host
+    command: >
+      --listening-port=3478
+      --fingerprint
+      --lt-cred-mech
+      --user=bbr:db8b7c6a319cdacdd32f00aa153667b6
+      --realm=2play.someless.top
+      --external-ip=$$(detect-external-ip)
+      --min-port=49160
+      --max-port=49200
+      --no-multicast-peers
+      --no-cli
+      --log-file=stdout
+
+networks:
+  # Shared network that Nginx Proxy Manager also runs on.
+  nginx-proxy:
+    external: true

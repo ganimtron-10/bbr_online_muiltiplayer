@@ -1,0 +1,521 @@
+use serde::Serialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+const BUNDLED_AGENT: &str = include_str!("../resources/agent/input_agent.py");
+const LOCAL_APP_PY: &str = include_str!("../resources/local/app.py");
+const LOCAL_REQUIREMENTS: &str = include_str!("../resources/local/requirements.txt");
+const LOCAL_HOST_HTML: &str = include_str!("../resources/local/templates/host.html");
+const LOCAL_PLAYER_HTML: &str = include_str!("../resources/local/templates/player.html");
+const LOCAL_HOST_JS: &str = include_str!("../resources/local/static/host.js");
+const LOCAL_PLAYER_JS: &str = include_str!("../resources/local/static/player.js");
+const LOCAL_STYLES_CSS: &str = include_str!("../resources/local/static/styles.css");
+const LOCAL_SOCKET_IO_JS: &str = include_str!("../resources/local/static/socket.io.min.js");
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Default)]
+struct ProcessState {
+    flask: Option<Child>,
+    agent: Option<Child>,
+}
+
+#[derive(Serialize)]
+struct EnvStatus {
+    python: Check,
+    vigem: Check,
+    vgamepad: Check,
+    local_web: Check,
+    game_exe: Check,
+}
+
+#[derive(Serialize)]
+struct Check {
+    ok: bool,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct ServiceStatus {
+    flask: String,
+    agent: String,
+    host_url: String,
+    player_url: String,
+}
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn run_text(program: &str, args: &[&str], cwd: Option<&str>) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let out = hidden(&mut cmd)
+        .output()
+        .map_err(|e| format!("{program} failed: {e}"))?;
+    let mut text = String::new();
+    text.push_str(&String::from_utf8_lossy(&out.stdout));
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(text.trim().to_string())
+}
+
+fn port_listening(port: u16) -> bool {
+    let script = format!(
+        "if (Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue) {{ 'YES' }}"
+    );
+    run_text("powershell", &["-NoProfile", "-Command", &script], None)
+        .map(|s| s.contains("YES"))
+        .unwrap_or(false)
+}
+
+fn kill_port(port: u16) {
+    let script = format!(
+        "$ids = Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($id in $ids) {{ if ($id -and $id -ne $PID) {{ Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }} }}"
+    );
+    let _ = run_text("powershell", &["-NoProfile", "-Command", &script], None);
+}
+
+fn write_bundled_agent() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("bbr_muiltiplayer_tauri").join("agent");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create agent temp folder: {e}"))?;
+    let path = dir.join("input_agent.py");
+    fs::write(&path, BUNDLED_AGENT).map_err(|e| format!("Could not write bundled input agent: {e}"))?;
+    Ok(path)
+}
+
+fn write_bundled_local_web() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("bbr_muiltiplayer_tauri").join("local_web");
+    let templates = dir.join("templates");
+    let static_dir = dir.join("static");
+    fs::create_dir_all(&templates).map_err(|e| format!("Could not create templates folder: {e}"))?;
+    fs::create_dir_all(&static_dir).map_err(|e| format!("Could not create static folder: {e}"))?;
+
+    let files = [
+        (dir.join("app.py"), LOCAL_APP_PY),
+        (dir.join("requirements.txt"), LOCAL_REQUIREMENTS),
+        (templates.join("host.html"), LOCAL_HOST_HTML),
+        (templates.join("player.html"), LOCAL_PLAYER_HTML),
+        (static_dir.join("host.js"), LOCAL_HOST_JS),
+        (static_dir.join("player.js"), LOCAL_PLAYER_JS),
+        (static_dir.join("styles.css"), LOCAL_STYLES_CSS),
+        (static_dir.join("socket.io.min.js"), LOCAL_SOCKET_IO_JS),
+    ];
+
+    for (path, contents) in files {
+        fs::write(path, contents).map_err(|e| format!("Could not write bundled local web file: {e}"))?;
+    }
+
+    Ok(dir)
+}
+
+fn check_command(program: &str, args: &[&str]) -> Check {
+    match run_text(program, args, None) {
+        Ok(text) if !text.is_empty() => Check {
+            ok: true,
+            message: text.lines().next().unwrap_or("OK").to_string(),
+        },
+        Ok(_) => Check {
+            ok: true,
+            message: "OK".to_string(),
+        },
+        Err(e) => Check {
+            ok: false,
+            message: e,
+        },
+    }
+}
+
+fn py_program() -> String {
+    // Prefer the launcher on PATH; fall back to the per-user install location,
+    // because a freshly installed Python is not in this process's PATH yet.
+    if run_text("py", &["-3", "--version"], None)
+        .map(|s| s.contains("Python"))
+        .unwrap_or(false)
+    {
+        return "py".to_string();
+    }
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let candidate = format!("{base}\\Programs\\Python\\Launcher\\py.exe");
+        if Path::new(&candidate).is_file() {
+            return candidate;
+        }
+    }
+    "py".to_string()
+}
+
+fn local_port_open(port: u16) -> bool {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn tcp_reachable(host: &str, port: u16) -> bool {
+    let addrs = match (host, port).to_socket_addrs() {
+        Ok(addrs) => addrs,
+        Err(_) => return false,
+    };
+    for addr in addrs {
+        if TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Serialize)]
+struct LiveStatus {
+    flask: bool,
+    agent: bool,
+}
+
+#[tauri::command]
+fn service_status() -> LiveStatus {
+    LiveStatus {
+        flask: local_port_open(8080),
+        agent: local_port_open(28999),
+    }
+}
+
+#[tauri::command]
+fn install_python() -> Result<String, String> {
+    let script = "$u='https://www.python.org/ftp/python/3.14.3/python-3.14.3-amd64.exe'; $d=Join-Path $env:TEMP 'python_setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
+    let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
+    if out.contains("LAUNCHED") {
+        Ok("Python installer launched — click 'Install Now' and keep the defaults. The check turns green automatically.".to_string())
+    } else {
+        Err(format!("Could not download/launch the Python installer: {out}"))
+    }
+}
+
+#[tauri::command]
+fn install_vigembus() -> Result<String, String> {
+    let script = "$u='https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe'; $d=Join-Path $env:TEMP 'ViGEmBus_Setup.exe'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $d; Start-Process -FilePath $d; 'LAUNCHED'";
+    let out = run_text("powershell", &["-NoProfile", "-Command", script], None)?;
+    if out.contains("LAUNCHED") {
+        Ok("ViGEmBus installer launched — finish its wizard (accept the driver prompt), the check turns green automatically.".to_string())
+    } else {
+        Err(format!("Could not download/launch the ViGEmBus installer: {out}"))
+    }
+}
+
+#[tauri::command]
+fn install_vgamepad() -> Result<String, String> {
+    // Deliberately NOT hidden: a visible console shows pip progress, and any
+    // elevation prompt from the bundled driver setup stays clickable.
+    let pyp = py_program();
+    let script_path = std::env::temp_dir().join("bbr_install_vgamepad.cmd");
+    let script = format!(
+        "@echo off\r\n\"{pyp}\" -3 -m pip install vgamepad\r\necho.\r\necho Done - you can close this window.\r\npause\r\n"
+    );
+    fs::write(&script_path, script).map_err(|e| format!("Could not write install script: {e}"))?;
+    let mut cmd = Command::new("cmd");
+    cmd.args([
+        "/C",
+        "start",
+        "vgamepad install",
+        &script_path.to_string_lossy(),
+    ]);
+    cmd.stdin(Stdio::null());
+    cmd.spawn().map_err(|e| format!("Could not start pip: {e}"))?;
+    Ok("Installing vgamepad in a console window — the check turns green automatically when it finishes.".to_string())
+}
+
+#[tauri::command]
+fn game_status() -> bool {
+    run_text(
+        "tasklist",
+        &["/FI", "IMAGENAME eq PurpleWindowsStore.exe", "/NH"],
+        None,
+    )
+    .map(|s| s.to_lowercase().contains("purplewindowsstore"))
+    .unwrap_or(false)
+}
+
+#[derive(Serialize)]
+struct Connectivity {
+    internet: bool,
+    signal: bool,
+}
+
+#[tauri::command]
+fn connectivity(signal_url: String) -> Connectivity {
+    let internet = tcp_reachable("1.1.1.1", 443);
+    let trimmed = signal_url.trim();
+    let is_https = trimmed.starts_with("https://");
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let hostport = rest.split('/').next().unwrap_or("");
+    let default_port: u16 = if is_https { 443 } else { 80 };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(default_port)),
+        None => (hostport, default_port),
+    };
+    let signal = !host.is_empty() && tcp_reachable(host, port);
+    Connectivity { internet, signal }
+}
+
+#[tauri::command]
+fn check_environment(game_exe: String) -> EnvStatus {
+    let pyp = py_program();
+    let python = check_command(&pyp, &["-3", "--version"]);
+
+    let local_web = Check {
+        ok: true,
+        message: "Bundled inside Tauri app".to_string(),
+    };
+
+    let game_path = Path::new(&game_exe);
+    let game_exe_check = Check {
+        ok: game_path.is_file(),
+        message: if game_path.is_file() {
+            game_exe.clone()
+        } else {
+            "PurpleWindowsStore.exe not found at this path".to_string()
+        },
+    };
+
+    let vgamepad_text = run_text(
+        &pyp,
+        &[
+            "-3",
+            "-c",
+            "import vgamepad as vg; p=vg.VX360Gamepad(); p.update(); print('vgamepad OK')",
+        ],
+        None,
+    );
+    let vgamepad = match vgamepad_text {
+        Ok(text) => Check {
+            ok: text.contains("OK"),
+            message: text,
+        },
+        Err(e) => Check {
+            ok: false,
+            message: e,
+        },
+    };
+
+    let vigem_text = run_text(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -eq 'ViGEmBus' } | Select-Object -First 1 -ExpandProperty State",
+        ],
+        None,
+    );
+    let vigem = match vigem_text {
+        Ok(text) if text.to_lowercase().contains("running") => Check {
+            ok: true,
+            message: "ViGEmBus running".to_string(),
+        },
+        Ok(text) => Check {
+            ok: false,
+            message: if text.is_empty() {
+                "ViGEmBus driver not found".to_string()
+            } else {
+                text
+            },
+        },
+        Err(e) => Check {
+            ok: false,
+            message: e,
+        },
+    };
+
+    EnvStatus {
+        python,
+        vigem,
+        vgamepad,
+        local_web,
+        game_exe: game_exe_check,
+    }
+}
+
+#[tauri::command]
+fn start_services(
+    state: tauri::State<'_, Mutex<ProcessState>>,
+    signal_url: String,
+    room: String,
+) -> Result<ServiceStatus, String> {
+    let clean_room = room.trim().to_uppercase();
+    if clean_room.is_empty() {
+        return Err("Room code is required.".to_string());
+    }
+
+    let signal = signal_url.trim().trim_end_matches('/').to_string();
+    if signal.is_empty() {
+        return Err("Signal URL is required.".to_string());
+    }
+
+    let mut guard = state.lock().map_err(|_| "Process state lock failed")?;
+    if let Some(mut child) = guard.agent.take() {
+        let _ = child.kill();
+    }
+    kill_port(28999);
+
+    let local_web_dir = write_bundled_local_web()?;
+    let local_web_dir_text = local_web_dir.to_string_lossy().to_string();
+
+    let pyp = py_program();
+    let flask_msg = if port_listening(8080) {
+        "Flask already running on 8080".to_string()
+    } else {
+        let mut cmd = Command::new(&pyp);
+        cmd.args(["-3", "app.py"])
+            .current_dir(&local_web_dir_text)
+            .env("PORT", "8080")
+            .env("PUBLIC_URL", &signal)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = hidden(&mut cmd)
+            .spawn()
+            .map_err(|e| format!("Could not start Flask app: {e}"))?;
+        guard.flask = Some(child);
+        "Flask started on 8080".to_string()
+    };
+
+    let agent_path = write_bundled_agent()?;
+    let agent_path_text = agent_path.to_string_lossy().to_string();
+    let agent_cwd = agent_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::env::temp_dir());
+
+    let mut agent_cmd = Command::new(&pyp);
+    agent_cmd
+        .args([
+            "-3",
+            &agent_path_text,
+            "--mode",
+            "gamepad",
+            "--signal",
+            &signal,
+            "--room",
+            &clean_room,
+        ])
+        .current_dir(agent_cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let agent = hidden(&mut agent_cmd)
+        .spawn()
+        .map_err(|e| format!("Could not start gamepad input agent: {e}"))?;
+    guard.agent = Some(agent);
+
+    Ok(ServiceStatus {
+        flask: flask_msg,
+        agent: "Gamepad input agent started on 28999".to_string(),
+        host_url: format!("http://127.0.0.1:8080/host/{clean_room}?signal={signal}"),
+        player_url: format!("{signal}/play/{clean_room}"),
+    })
+}
+
+#[tauri::command]
+fn stop_services(state: tauri::State<'_, Mutex<ProcessState>>) -> Result<String, String> {
+    let mut guard = state.lock().map_err(|_| "Process state lock failed")?;
+    if let Some(mut child) = guard.agent.take() {
+        let _ = child.kill();
+    }
+    if let Some(mut child) = guard.flask.take() {
+        let _ = child.kill();
+    }
+    kill_port(28999);
+    // Flask may be untracked after an app restart; free its port too.
+    kill_port(8080);
+    Ok("Stopped services.".to_string())
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    // cmd `start` splits URLs at `&`, dropping query params — use the opener
+    // plugin, which passes the full URL to the default browser.
+    tauri_plugin_opener::open_url(&url, None::<&str>)
+        .map_err(|e| format!("Could not open URL: {e}"))
+}
+
+#[tauri::command]
+fn launch_game(game_exe: String) -> Result<String, String> {
+    let path = Path::new(&game_exe);
+    if !path.is_file() {
+        return Err("Game exe not found.".to_string());
+    }
+
+    // The game is a registered AppX package. Spawning the exe directly creates a
+    // 4MB stub with no package identity and no window, so activate it through
+    // the shell instead when a package is registered.
+    let family = run_text(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "(Get-AppxPackage VectorUnit.BeachBuggyRacing).PackageFamilyName",
+        ],
+        None,
+    )
+    .unwrap_or_default();
+    let family = family.lines().next().unwrap_or("").trim().to_string();
+    if !family.is_empty() && !family.contains(' ') {
+        let mut cmd = Command::new("explorer.exe");
+        cmd.arg(format!("shell:AppsFolder\\{family}!App"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hidden(&mut cmd)
+            .spawn()
+            .map_err(|e| format!("Could not launch game: {e}"))?;
+        return Ok("Game launched.".to_string());
+    }
+
+    let mut cmd = Command::new(path);
+    if let Some(parent) = path.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hidden(&mut cmd)
+        .spawn()
+        .map_err(|e| format!("Could not launch game: {e}"))?;
+    Ok("Game launched.".to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(Mutex::new(ProcessState::default()))
+        .invoke_handler(tauri::generate_handler![
+            check_environment,
+            start_services,
+            stop_services,
+            open_url,
+            launch_game,
+            service_status,
+            connectivity,
+            game_status,
+            install_python,
+            install_vigembus,
+            install_vgamepad
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>BBR Online Player</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/socket.io.min.js"></script>
+    <script>
+      window.BBR_RTC_CONFIG = {
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          {
+            urls: [
+              "turn:2play.someless.top:3478?transport=udp",
+              "turn:2play.someless.top:3478?transport=tcp"
+            ],
+            username: "bbr",
+            credential: "db8b7c6a319cdacdd32f00aa153667b6"
+          }
+        ]
+      };
+    </script>
+  </head>
+  <body class="page-player">
+    <main class="app">
+      <aside class="sidebar">
+        <section class="stack">
+          <h1>BBR Online Player</h1>
+          <p class="muted">Join the host stream, then use keyboard, gamepad, or touch controls.</p>
+        </section>
+
+
+        <section class="stack">
+          <h2>Room</h2>
+          <div id="roomCode" class="room-code">{{ room_code|default("------") }}</div>
+          <input id="serverUrl" value="{{ public_url|default("") }}" placeholder="Signal server URL">
+          <input id="playerName" value="Player" maxlength="24">
+          <button id="joinRoom">Join Room</button>
+        </section>
+
+        <section class="status-list">
+          <div class="status"><span id="serverDot" class="dot"></span><span id="serverStatus">Server disconnected</span></div>
+          <div class="status"><span id="hostDot" class="dot"></span><span id="hostStatus">Host waiting</span></div>
+          <div class="status"><span id="controlDot" class="dot"></span><span id="controlStatus">Controls idle</span></div>
+        </section>
+
+        <pre id="log" class="log"></pre>
+      </aside>
+
+      <section class="stage" id="stage">
+        <video id="remoteVideo" autoplay playsinline></video>
+        <div id="empty" class="video-empty">Waiting for host video.</div>
+
+        <div class="stage-tools" id="stageTools">
+          <button id="leaveBtn" class="fs-btn leave hidden" aria-label="Leave room" title="Leave room">🚪</button>
+          <button id="ctlBtn" class="fs-btn" aria-label="Show or hide touch controls" aria-pressed="true">🎮</button>
+          <button id="fsBtn" class="fs-btn" aria-label="Enter fullscreen">⛶</button>
+        </div>
+
+        <div class="controller" id="touchControls" aria-label="Touch controls">
+          <div class="pad">
+            <button data-control="up">Up</button>
+            <button data-control="left">Left</button>
+            <button data-control="right">Right</button>
+            <button data-control="down">Down</button>
+          </div>
+          <div class="pause-wrap">
+            <button data-control="pause" class="pause-pill">Start</button>
+          </div>
+          <div class="actions xbox">
+            <button data-control="y" class="xbtn xbtn-y">Y</button>
+            <button data-control="x" class="xbtn xbtn-x">X</button>
+            <button data-control="b" class="xbtn xbtn-b">B</button>
+            <button data-control="a" class="xbtn xbtn-a">A</button>
+          </div>
+        </div>
+
+        <div class="zonepad hidden" id="zonePad" aria-label="Touch zones">
+          <div class="zone-steer left" data-zone="left"><span class="zone-arrow">◀</span></div>
+          <div class="zone-steer right" data-zone="right"><span class="zone-arrow">▶</span></div>
+          <button class="zone-bubble start" data-zonebtn="pause">Start</button>
+          <button class="zone-bubble sp" data-zonebtn="y">SP</button>
+          <button class="zone-bubble pw" data-zonebtn="a">PW</button>
+          <button class="zone-brake brake-left" data-zonebtn="down">BRAKE</button>
+          <button class="zone-brake brake-right" data-zonebtn="down">BRAKE</button>
+        </div>
+      </section>
+    </main>
+
+    <div id="modal" class="modal hidden">
+      <div class="modal-card" id="modalCard">
+        <h3 id="modalTitle"></h3>
+        <p id="modalText"></p>
+        <div class="modal-actions">
+          <button id="modalAction" class="hidden">Try Again</button>
+          <button id="modalClose" class="secondary">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/player.js" type="module"></script>
+  </body>
+</html>
