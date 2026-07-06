@@ -57,6 +57,7 @@ let lastLan = { ip: null, label: "" };
 let firewallOk = false;
 let lanDetecting = false;
 let lanScanned = false;
+let lanSeq = 0;
 let lastEnv = null;
 let installWatch = null;
 let modalKind = "";
@@ -81,6 +82,7 @@ window.addEventListener("unhandledrejection", (event) => {
 
 loadSettings();
 applyMode(mode);
+scanLan(); // pre-warm network detection behind the splash so Local opens with no wait
 
 els.checkBtn.addEventListener("click", checkEnvironment);
 els.toggleBtn.addEventListener("click", toggleServices);
@@ -235,47 +237,43 @@ function applyMode(next) {
   if (uiState === "running" || uiState === "partial") fillUrlsFromFields();
   if (local) {
     hideModal("net");
-    // Re-detect from scratch on every entry — the network may have changed.
-    lastLan = { ip: null, label: "" };
-    firewallOk = false;
-    lanScanned = false;
-    refreshLan();
-  } else {
-    setModeBusy(null);
+    paintLan(); // instant paint from cached values — no waiting
+    scanLan(); // silent background re-scan in case the network changed
   }
+  setModeBusy(null);
   if (lastEnv) renderChecks(lastEnv);
   log(local
     ? "Local offline mode: players join over your Wi-Fi/hotspot."
     : "Online mode: players join over the internet.");
 }
 
-async function refreshLan() {
-  if (mode !== "local") return;
-  const firstDetect = !lanScanned;
-  if (firstDetect) {
-    lanDetecting = true;
-    setModeBusy("local");
-    els.lanAddress.value = "Detecting network…";
-    if (lastEnv) renderChecks(lastEnv);
-  }
+// Scans run in the background; the UI paints instantly from the last known
+// values and repaints when a scan lands. seq discards superseded scans.
+async function scanLan() {
+  const seq = ++lanSeq;
   try {
     const [info, fw] = await Promise.all([
       invoke("lan_info"),
       invoke("firewall_status").catch(() => false)
     ]);
+    if (seq !== lanSeq) return;
     lastLan = info;
     firewallOk = fw;
     lanScanned = true;
   } catch {
-    // Keep the previous values; detection re-runs on the next poll.
+    return; // keep previous values; the next poll retries
   }
-  if (firstDetect) {
-    lanDetecting = false;
-    setModeBusy(null);
-  }
-  els.lanAddress.value = lastLan.ip
-    ? `http://${lastLan.ip}:8080  (${lastLan.label})`
-    : "No network detected — connect to Wi-Fi or hotspot";
+  paintLan();
+}
+
+function paintLan() {
+  if (mode !== "local") return;
+  lanDetecting = !lanScanned;
+  els.lanAddress.value = !lanScanned
+    ? "Detecting network…"
+    : lastLan.ip
+      ? `http://${lastLan.ip}:8080  (${lastLan.label})`
+      : "No network detected — connect to Wi-Fi or hotspot";
   if (lastEnv) renderChecks(lastEnv);
 }
 
@@ -413,7 +411,7 @@ function fillUrlsFromFields() {
 
 async function checkConnectivity() {
   if (mode === "local") {
-    refreshLan();
+    scanLan();
     return;
   }
   let net;
@@ -522,7 +520,7 @@ function watchFirewall() {
   let ticks = 0;
   const timer = setInterval(async () => {
     ticks += 1;
-    await refreshLan();
+    await scanLan();
     if (firewallOk || ticks >= 20) {
       clearInterval(timer);
       if (firewallOk) log("LAN access enabled — players can now connect.");
