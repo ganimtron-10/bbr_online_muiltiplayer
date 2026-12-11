@@ -200,12 +200,24 @@ def game_asset(asset):
     types = {entry["file"]: "application/json" for entry in courses.values()}
     if asset.startswith("driver-") and asset.endswith(".json") and (folder / (asset + ".gz")).is_file():
         types[asset] = "application/json"
+    geometry = re.fullmatch(r"models-[0-9a-f]{32}\.json", asset)
+    if geometry:
+        types[asset] = "application/json"
     types["three.module.min.js"] = "text/javascript"
     if asset not in types:
+        if re.fullmatch(r"texture-[0-9a-f]{32}\.webp", asset):
+            response = send_from_directory(folder, asset, max_age=31536000)
+            response.cache_control.immutable = True
+            return response
         return send_from_directory(folder, asset)
     packed = asset + ".gz"
     use_gzip = request.accept_encodings["gzip"] > 0 and (folder / packed).is_file()
     response = send_from_directory(folder, packed if use_gzip else asset, mimetype=types[asset])
+    if geometry:
+        response.cache_control.no_cache = None
+        response.cache_control.public = True
+        response.cache_control.max_age = 31536000
+        response.cache_control.immutable = True
     response.vary.add("Accept-Encoding")
     if use_gzip:
         response.headers["Content-Encoding"] = "gzip"

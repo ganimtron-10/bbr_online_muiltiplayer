@@ -1,5 +1,6 @@
 """Prepare original racing circuits and low-detail model geometry for local play."""
 
+from collections import defaultdict
 import argparse
 import gzip
 import hashlib
@@ -317,13 +318,16 @@ def write_textures(assets, models, out):
             "RGB"
         )
         image.thumbnail((256, 256), Image.Resampling.LANCZOS)
-        filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
-        image.save(out / filename, quality=82)
+        encoded = io.BytesIO()
+        image.save(encoded, format="WEBP", quality=82)
+        content = encoded.getvalue()
+        filename = "texture-" + hashlib.sha256(content).hexdigest()[:32] + ".webp"
+        (out / filename).write_bytes(content)
         textures[material.lower()] = filename
     return textures
 
 
-def build_course(assets, course, out, playlist):
+def build_course(assets, course, out, playlist, mesh_cache):
     root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
     cars = document(assets.read("VuDBAsset/CarDB"))
     buggy = cars["Buggy"]
@@ -332,10 +336,12 @@ def build_course(assets, course, out, playlist):
     body = bodies[0]
     wheel = "Car/Buggy/Buggy_Wheel_lod1"
     driver = document(assets.read("VuDBAsset/DriverDB"))["Rad"]["LOD 2 Model Asset"]
-    models = {
-        name: mesh(assets.read("VuStaticModelAsset/" + name), assets)
-        for name in [*bodies, wheel, driver]
-    }
+    def read_mesh(name):
+        if name not in mesh_cache:
+            mesh_cache[name] = mesh(assets.read("VuStaticModelAsset/" + name), assets)
+        return mesh_cache[name]
+
+    models = {name: read_mesh(name) for name in [*bodies, wheel, driver]}
     road_surface = RoadSurface()
     waypoints = {}
     scenery = []
@@ -350,7 +356,7 @@ def build_course(assets, course, out, playlist):
             return None
         if model not in models:
             try:
-                models[model] = mesh(assets.read(key), assets)
+                models[model] = read_mesh(model)
             except ValueError:
                 return None
         return model
@@ -495,14 +501,10 @@ def build_course(assets, course, out, playlist):
         wheelAnchors=wheel_anchors(assets, buggy["Suspension"]),
     )
     file = out / ("beach.json" if course == "BeachA" else course + ".json")
-    file.write_text(json.dumps(bundle, separators=(",", ":"), allow_nan=False))
-    file.with_suffix(".json.gz").write_bytes(
-        gzip.compress(file.read_bytes(), compresslevel=6, mtime=0)
-    )
     print(
         f"{len(route)} primary sectors, {len(models)} models, {len(scenery)} scenery placements"
     )
-    return {
+    return bundle, {
         "file": file.name,
         "bodyCount": len(bodies),
         "ghost": {
@@ -516,6 +518,37 @@ def build_course(assets, course, out, playlist):
             math.dist(a[:3], b[:3]) for a, b in zip(route, route[1:] + route[:1])
         ),
     }
+
+
+def write_course_bundles(out, courses, bundles, meshes):
+    owners = defaultdict(list)
+    for course, bundle in bundles.items():
+        for model in bundle["models"]:
+            owners[model].append(course)
+    groups = defaultdict(dict)
+    for model, tracks in owners.items():
+        if len(tracks) > 1:
+            groups[tuple(tracks)][model] = meshes[model]
+
+    for tracks, models in groups.items():
+        content = json.dumps(models, separators=(",", ":"), allow_nan=False).encode()
+        packed = gzip.compress(content, compresslevel=6, mtime=0)
+        # Keep small models inline to limit concurrent requests on first visit.
+        if len(packed) < 24 * 1024:
+            continue
+        name = "models-" + hashlib.sha256(content).hexdigest()[:32] + ".json"
+        (out / name).write_bytes(content)
+        (out / (name + ".gz")).write_bytes(packed)
+        for course in tracks:
+            bundles[course].setdefault("modelFiles", []).append(name)
+            for model in models:
+                del bundles[course]["models"][model]
+    for course, bundle in bundles.items():
+        courses[course]["modelFiles"] = bundle.get("modelFiles", [])
+        file = out / courses[course]["file"]
+        content = json.dumps(bundle, separators=(",", ":"), allow_nan=False).encode()
+        file.write_bytes(content)
+        file.with_suffix(".json.gz").write_bytes(gzip.compress(content, compresslevel=6, mtime=0))
 
 
 def prepare(apk, out):
@@ -573,13 +606,14 @@ def prepare(apk, out):
                 separators=(",", ":")
             ))
             file.with_suffix(".json.gz").write_bytes(gzip.compress(file.read_bytes(), compresslevel=6, mtime=0))
-    courses = {}
+    courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
-        courses[course] = build_course(assets, course, out, playlist)
+        bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
+    write_course_bundles(out, courses, bundles, mesh_cache)
     (out / "courses.json").write_text(json.dumps(courses))
     compile_apk(apk, out / "engine.wasm")
     three = out / "three.module.min.js"
