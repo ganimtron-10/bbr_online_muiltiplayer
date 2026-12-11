@@ -17,6 +17,7 @@ from PIL import Image
 import texture2ddecoder
 
 from compile_engine import compile_apk
+from road_surface import RoadSurface
 
 APK_HASH = "0777b6e2961f21ef286a13a475ad1744caee7b48f2ddb9574ed0dce1d1ea8541"
 THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
@@ -103,14 +104,13 @@ def mesh(data):
         return data[pos:end].decode()
 
     materials = [name() for _ in range(integer())]
-    if integer() != 1:
-        raise ValueError("Expected a single-shape model")
-    name()
     groups = []
     for _ in range(integer()):
-        groups.append(struct.unpack("<6I", stream.read(24)))
+        name()
+        for _ in range(integer()):
+            groups.append(struct.unpack("<6I", stream.read(24)))
+            stream.read(32)
         stream.read(32)
-    stream.read(32)
     buffers = []
     for _ in range(integer()):
         stride, length = integer(), integer()
@@ -237,6 +237,7 @@ def build_course(assets, course, out, playlist):
     models = {
         name: mesh(assets.read("VuStaticModelAsset/" + name)) for name in (body, wheel)
     }
+    road_surface = RoadSurface()
     waypoints = {}
     scenery = []
     template_models = {}
@@ -308,6 +309,12 @@ def build_course(assets, course, out, playlist):
             model = load_model(draw)
             if model:
                 scenery.append([model, chain])
+                rigid = components.get("VuRigidBodyComponent", {}).get("Properties", {})
+                collider = "VuCollisionMeshAsset/" + rigid.get(
+                    "Collision Mesh Asset", ""
+                )
+                if model.startswith(("Env/", "Level/")) and collider in assets.files:
+                    road_surface.add(assets, collider, chain)
         children = data.get("ChildEntities", [])
         if isinstance(children, list):
             for child in children:
@@ -366,6 +373,7 @@ def build_course(assets, course, out, playlist):
     effect = document(assets.read("VuDBAsset/CarEffectDB"))["Boost"]
     boost = {key: effect[key] for key in ("Power", "Duration", "InstantRatio", "Speed")}
     bundle = dict(
+        roadHeights=road_surface.profile(route),
         pickups=pickups,
         boost=boost,
         environment=environment,

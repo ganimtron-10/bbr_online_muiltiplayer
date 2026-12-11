@@ -141,6 +141,20 @@ async function loadGame() {
     current.turnIn = 0.5 * wrapAngle(current.angle - prev.angle);
     current.turnOut = 0.5 * wrapAngle(next.angle - current.angle);
   }
+  const roadHeights = course.roadHeights ?? segments.map(() => Array(5).fill(null));
+  function surfaceHeight(pos, offset, width, fallback) {
+    const along = pos * roadHeights.length / length;
+    const row = Math.floor(along) % roadHeights.length;
+    const across = Math.max(0, Math.min(4, 2 + 2 * offset / width));
+    const col = Math.min(3, Math.floor(across));
+    function lane(index) {
+      const left = roadHeights[index][col] ?? fallback;
+      const right = roadHeights[index][col + 1] ?? fallback;
+      return left + (right - left) * (across - col);
+    }
+    const current = lane(row);
+    return current + (lane((row + 1) % roadHeights.length) - current) * (along - Math.floor(along));
+  }
   function sample(d, offset = 0) {
     const pos = ((d % length) + length) % length;
     let i = 0, end = segments.length - 1;
@@ -155,42 +169,37 @@ async function loadGame() {
     bits.setFloat32(0, t, true);
     engine.pointAlongRacingLine(a.ptr, bits.getUint32(0, true), 0);
     const angle = a.angle + (t - 1) * a.turnIn + t * a.turnOut;
+    const width = a.width + t * (b.width - a.width);
     return {
       x: mem.getFloat32(0, true) - Math.sin(angle) * offset,
       y: mem.getFloat32(4, true) + Math.cos(angle) * offset,
-      z: mem.getFloat32(8, true),
+      z: surfaceHeight(pos, offset, width, mem.getFloat32(8, true)),
       angle,
-      width: a.width + t * (b.width - a.width),
+      width,
     };
   }
-  const verts = [],
-    indices = [],
-    shoulder = [];
-  for (let i = 0; i <= segments.length; i++) {
-    const d = i === segments.length ? length : segments[i].start;
+  const verts = [], indices = [];
+  for (let row = 0; row < roadHeights.length; row++) {
+    const next = (row + 1) % roadHeights.length;
+    const d = row * length / roadHeights.length;
     const width = sample(d).width;
-    for (const sign of [-1, 1]) {
-      const p = sample(d, sign * width);
-      verts.push(p.x, p.y, p.z);
-      const q = sample(d, sign * (width + 5));
-      shoulder.push(q.x, q.y, q.z - 0.4);
-    }
-    if (i) {
-      const k = i * 2;
-      indices.push(k - 2, k - 1, k, k - 1, k + 1, k);
+    for (let col = 0; col < 5; col++) {
+      const point = sample(d, (col / 2 - 1) * width);
+      verts.push(point.x, point.y, point.z);
+      if (col === 4) continue;
+      if ([roadHeights[row][col], roadHeights[row][col + 1],
+           roadHeights[next][col], roadHeights[next][col + 1]].every(Number.isFinite)) continue;
+      const a = row * 5 + col, b = next * 5 + col;
+      indices.push(a, a + 1, b, a + 1, b + 1, b);
     }
   }
-  function surface(points, color) {
-    const geo = new T.BufferGeometry();
-    geo.setAttribute("position", new T.Float32BufferAttribute(points, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    scene.add(
-      new T.Mesh(geo, new T.MeshLambertMaterial({ color, side: T.DoubleSide })),
-    );
+  if (indices.length) {
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute("position", new T.Float32BufferAttribute(verts, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    scene.add(new T.Mesh(geometry, new T.MeshLambertMaterial({ color: 0xeac184, side: T.DoubleSide })));
   }
-  surface(verts, 0xeac184);
-  surface(shoulder, 0xc7a575);
   const grid = sample(0),
     stripeCount = 16;
   const finish = new T.InstancedMesh(
@@ -205,7 +214,15 @@ async function loadGame() {
   for (let row = 0; row < 2; row++)
     for (let col = 0; col < stripeCount; col++) {
       const index = row * stripeCount + col;
-      tile.makeTranslation(row - 0.5, ((col + 0.5) * 2 * grid.width) / stripeCount - grid.width, 0);
+      const across = ((col + 0.5) * 2 * grid.width) / stripeCount - grid.width;
+      const along = row - 0.5;
+      const halfTile = grid.width / stripeCount;
+      const left = sample(along, across - halfTile).z;
+      const right = sample(along, across + halfTile).z;
+      const incline = sample(along + 0.5, across).z - sample(along - 0.5, across).z;
+      tile.makeTranslation(along, across, (left + right) / 2 - grid.z);
+      tile.elements[2] = incline;
+      tile.elements[6] = (right - left) / (2 * halfTile);
       finish.setMatrixAt(index, tile);
       finish.setColorAt(index, (col + row) % 2 ? dark : light);
     }
@@ -451,7 +468,7 @@ function drive(dt) {
     (1 - Math.exp(-config.sandFriction * (offRoad ? 7 : 13) * dt));
   distance += speed * Math.cos(travel) * dt;
   lateral += speed * Math.sin(travel) * dt;
-  const next = game.sample(distance);
+  const next = game.sample(distance, lateral);
   const curve = Math.atan2(
     Math.sin(next.angle - road.angle),
     Math.cos(next.angle - road.angle),
@@ -624,7 +641,7 @@ function connect() {
     distance = 0;
     speed = 0;
     direction = travel = verticalSpeed = 0;
-    height = game.sample(0).z;
+    height = game.sample(0, lateral).z;
     lateral = (slot - 2.5) * 1.9;
     for (const r of remotes.values()) {
       r.d = r.targetD = r.yaw = r.targetYaw = 0;
