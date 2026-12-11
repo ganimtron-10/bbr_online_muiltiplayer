@@ -1,7 +1,10 @@
+import { engineAudio } from "./engine-audio.js";
+
 const $ = (id) => document.getElementById(id);
 const host = document.body.dataset.host === "1";
 const roomCode = document.body.dataset.room;
 const keys = new Set();
+const motor = engineAudio($("engine-sound"));
 const soundtrack = $("soundtrack");
 let trackIndex = 0;
 
@@ -520,6 +523,7 @@ function tick(now) {
       accumulator -= 1 / 60;
     }
     if (now - lastSend >= 100) {
+      motor.update(speed, game.maxSpeed, keys.has("ArrowUp") || now < boostUntil, game.handling.gears ?? 4);
       socket.volatile.emit("race:position", [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
@@ -558,6 +562,8 @@ function stop() {
   boostHeld = false;
   boostUntil = 0;
   stopMusic();
+  motor.stop();
+  $("engine-sound").hidden = true;
   $("music").hidden = true;
   racing = false;
   cancelAnimationFrame(frame);
@@ -659,6 +665,7 @@ function connect() {
     $("boost").hidden = true;
     game.refreshMarkers(0);
     $("music").hidden = !game.playlist.length;
+    $("engine-sound").hidden = !window.AudioContext;
     laps = data.laps;
     distance = 0;
     speed = 0;
@@ -706,6 +713,8 @@ function connect() {
     results.set(id, place);
     if (id === socket.id) {
       $("boost").hidden = true;
+      motor.stop();
+      $("engine-sound").hidden = true;
       $("hud").textContent = "Finished · place " + place;
     }
   });

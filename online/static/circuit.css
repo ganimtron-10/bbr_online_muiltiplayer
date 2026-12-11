@@ -116,3 +116,10 @@ footer button {
     transform: translateY(-20dvh);
   }
 }
+
+@media (max-width: 759px) {
+  header {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.7rem;
+  }
+}

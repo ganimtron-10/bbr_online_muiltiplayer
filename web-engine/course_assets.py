@@ -18,6 +18,7 @@ import texture2ddecoder
 
 from compile_engine import compile_apk
 from road_surface import RoadSurface
+from engine_audio import extract_engine
 
 APK_HASH = "0777b6e2961f21ef286a13a475ad1744caee7b48f2ddb9574ed0dce1d1ea8541"
 THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
@@ -387,6 +388,7 @@ def build_course(assets, course, out, playlist):
         playlist=playlist,
         handling={
             "mass": buggy["Mass"],
+            "gears": buggy["Engine"]["Gear Count"],
             "dragCoefficient": buggy["Chassis"]["Drag Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(
@@ -428,9 +430,12 @@ def prepare(apk, out):
     if digest != APK_HASH:
         raise ValueError("Expected the original 1.2.22 (126) APK")
     with ZipFile(apk) as package:
+        sound_library = package.read("lib/armeabi-v7a/libfmod.so")
         assets = Archive(package.read("assets/Assets.apf"))
         assets.add(package.read("assets/Expansion.apf"))
     out.mkdir(parents=True, exist_ok=True)
+    event = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Engine"]["Audio"]["Run"]
+    extract_engine(assets, sound_library, out, event)
     playlist = []
     for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
         stream = track["Stream"]
