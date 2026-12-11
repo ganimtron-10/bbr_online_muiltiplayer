@@ -92,7 +92,7 @@ def document(data):
     return result
 
 
-def car_speed(data, car, stage):
+def car_engine_ratings(data, car, stage):
     def children(node):
         kind, count, offsets = struct.unpack_from("<III", data, node)
         if kind != 5:
@@ -107,17 +107,21 @@ def car_speed(data, car, stage):
 
     header, *rows = children(8)
     columns = [string(cell) for cell in children(header)]
-    car_col, stage_col, speed_col = (columns.index(key) for key in ("Car", "Stage", "Max Speed"))
+    car_col, stage_col = columns.index("Car"), columns.index("Stage")
     for row in rows:
         cells = children(row)
         if string(cells[car_col]) != car:
             continue
         if struct.unpack_from("<i", data, cells[stage_col] + 8)[0] == stage:
-            kind = struct.unpack_from("<I", data, cells[speed_col])[0]
-            if kind not in (1, 2):
-                raise ValueError("Expected numeric maximum speed")
-            return struct.unpack_from("<i" if kind == 1 else "<f", data, cells[speed_col] + 8)[0]
-    raise ValueError(f"Missing speed for {car} stage {stage}")
+            ratings = {}
+            for column, field in (("Max Speed", "maxSpeedMph"), ("Max Power", "horsepower")):
+                cell = cells[columns.index(column)]
+                kind = struct.unpack_from("<I", data, cell)[0]
+                if kind not in (1, 2):
+                    raise ValueError(f"Expected numeric {column}")
+                ratings[field] = struct.unpack_from("<i" if kind == 1 else "<f", data, cell + 8)[0]
+            return ratings
+    raise ValueError(f"Missing engine ratings for {car} stage {stage}")
 
 
 def mesh(data, assets):
@@ -455,7 +459,10 @@ def build_course(assets, course, out, playlist):
         handling={
             "mass": buggy["Mass"],
             "gears": buggy["Engine"]["Gear Count"],
-            "maxSpeedMph": car_speed(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
+            "idleRpm": buggy["Stages"][0]["Engine"]["Min RPM"],
+            "redline": buggy["Stages"][0]["Engine"]["Max RPM"],
+            "headroomRpm": buggy["Engine"]["Headroom RPM"],
+            **car_engine_ratings(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
             "dragCoefficient": buggy["Chassis"]["Drag Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(

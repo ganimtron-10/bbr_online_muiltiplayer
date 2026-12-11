@@ -11,10 +11,8 @@ export function engineAudio(button) {
     button.textContent = "Engine";
   }
 
-  function update(speed, maxSpeed, throttle, gearCount) {
+  function update(speed, revs, throttle) {
     if (!clips) return;
-    const gearPosition = Math.min(gearCount - 0.001, speed / maxSpeed * gearCount);
-    const revs = gearPosition < 1 ? gearPosition : 0.4 + 0.6 * (gearPosition % 1);
     const band = revs < 0.4 ? "low" : revs < 0.75 ? "mid" : "high";
     const name = speed < 0.8 ? "idle" : (throttle ? "on" : "off") + band;
     const context = active.context;
@@ -57,7 +55,7 @@ export function engineAudio(button) {
       if (active !== session) return;
       clips = Object.fromEntries(buffers);
       button.textContent = "Mute engine";
-      update(0, 1, false, 1);
+      update(0, 0, false);
     } catch {
       if (active === session) {
         stop();

@@ -1,0 +1,47 @@
+;; VuCarEngine::configure builds a ratio for each gear and converts peak torque to Nm.
+(func (export "configureForwardDrive")
+  (param $ratios i32) (param $count i32) (param $limit f32) (param $redline f32)
+  (param $horsepower f32) (result f32)
+  (local $i i32) (local $speed f32)
+  (loop $gear
+    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+    (local.set $speed (f32.div (f32.mul (local.get $limit) (f32.convert_i32_s (local.get $i)))
+                               (f32.convert_i32_s (local.get $count))))
+    (f32.store (local.get $ratios) (f32.div (f32.mul (local.get $redline) (f32.const 6.283185482))
+                                           (f32.mul (local.get $speed) (f32.const 60))))
+    (local.set $ratios (i32.add (local.get $ratios) (i32.const 4)))
+    (br_if $gear (i32.lt_s (local.get $i) (local.get $count))))
+  (f32.mul (f32.div (f32.mul (local.get $horsepower) (f32.const 5252)) (local.get $redline))
+           (f32.const 1.355817914)))
+
+;; Forward gear selection and throttle force from VuCarEngine::updateParams.
+(func (export "forwardDriveForce")
+  (param $state i32) (param $ratios i32) (param $count i32)
+  (param $speed f32) (param $idle f32) (param $redline f32) (param $headroom f32)
+  (param $torque f32) (param $limit f32) (result f32)
+  (local $gear i32) (local $ratio f32) (local $rpm f32) (local $revScale f32)
+  (local.set $gear (i32.load (local.get $state)))
+  (local.set $revScale (f32.mul (local.get $speed) (f32.const 60)))
+  (loop $shift
+    (local.set $ratio (f32.load (i32.add (local.get $ratios) (i32.shl (local.get $gear) (i32.const 2)))))
+    (local.set $rpm (f32.div (f32.mul (local.get $revScale) (local.get $ratio)) (f32.const 6.283185482)))
+    (if (f32.gt (local.get $rpm) (local.get $redline))
+      (then
+        (if (i32.lt_s (i32.add (local.get $gear) (i32.const 1)) (local.get $count))
+          (then (local.set $gear (i32.add (local.get $gear) (i32.const 1))) (br $shift))))
+      (else
+        (if (i32.gt_s (local.get $gear) (i32.const 0))
+          (then
+            (local.set $ratio (f32.load (i32.add (local.get $ratios)
+              (i32.shl (i32.sub (local.get $gear) (i32.const 1)) (i32.const 2)))))
+            (if (f32.le (f32.add (local.get $headroom)
+                  (f32.div (f32.mul (local.get $revScale) (local.get $ratio)) (f32.const 6.283185482))) (local.get $redline))
+              (then (local.set $gear (i32.sub (local.get $gear) (i32.const 1))) (br $shift))))))))
+  (i32.store (local.get $state) (local.get $gear))
+  (local.set $rpm (f32.max (local.get $rpm) (local.get $idle)))
+  (if (f32.gt (local.get $rpm) (local.get $redline))
+    (then (local.set $rpm (f32.mul (f32.add (local.get $rpm) (local.get $redline)) (f32.const 0.5)))))
+  (f32.store offset=4 (local.get $state) (local.get $rpm))
+  (if (result f32) (f32.lt (local.get $speed) (local.get $limit))
+    (then (f32.mul (local.get $torque)
+      (f32.load (i32.add (local.get $ratios) (i32.shl (local.get $gear) (i32.const 2)))))) (else (f32.const 0))))

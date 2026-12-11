@@ -65,3 +65,19 @@ for (let frame = 0; frame < 240; frame++) {
 assert.ok(peak > 0.2 && peak < 0.8);
 assert.ok(Math.abs(height - 6) < 1e-4 && Math.abs(velocity) < 1e-4);
 console.log("Ground support, ballistic crest and stable landing passed.");
+
+// Reference gear, RPM and throttle force sampled from VuCarEngine::updateParams on ARMv7.
+const ratios = 64, state = 48, limit = Math.fround(92 * Math.fround(0.44704));
+const torque = engine.configureForwardDrive(ratios, 4, limit, 6000, 300);
+for (const [speed, gear, rpm, force] of [
+  [0, 1, 1000, 21757], [10, 1, 5835, 21757], [11, 2, 3210, 10879],
+  [22, 3, 4279, 7252], [32, 4, 4668, 5439], [42, 4, 6064, 0],
+  [29, 4, 4231, 5439], [20, 3, 3890, 7252], [17, 2, 4960, 10879],
+  [10, 2, 2918, 10879], [8, 1, 4668, 21757], [40, 4, 5835, 5439], [2, 1, 1167, 21757],
+]) {
+  const actual = engine.forwardDriveForce(state, ratios, 4, speed, 1000, 6000, 1000, torque, limit);
+  assert.equal(memory.getInt32(state, true) + 1, gear);
+  assert.equal(Math.round(memory.getFloat32(state + 4, true)), rpm);
+  assert.equal(Math.round(actual), force);
+}
+console.log("Forward gear selection, engine RPM and drive force checks passed.");

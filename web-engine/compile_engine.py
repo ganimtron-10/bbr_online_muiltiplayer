@@ -84,7 +84,7 @@ def compile_apk(apk, out):
     for symbol_name, (export, returns_value) in FUNCTIONS.items():
         symbol, = symbols.get_symbol_by_name(symbol_name)
         functions.append(lift(symbol, elf.get_section(symbol["st_shndx"]), decoder, export, returns_value))
-    for filename in ("chassis_drag.wat", "ground_support.wat"):
+    for filename in ("chassis_drag.wat", "ground_support.wat", "transmission.wat"):
         functions.append(Path(__file__).with_name(filename).read_text())
     out.write_bytes(wat2wasm('(module (memory (export "memory") 1 1)\n' + "\n".join(functions) + ")"))
 

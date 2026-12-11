@@ -497,6 +497,12 @@ async function loadGame() {
   mem.setUint32(512 + 0x128, 896, true);
   mem.setFloat32(900, course.handling.maxSpeedMph ?? 82, true);
   bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
+  const maxSpeed = bits.getFloat32(0, true);
+  const { gears, redline, idleRpm, headroomRpm, horsepower } = course.handling;
+  if (!engine.configureForwardDrive || !horsepower)
+    throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
+  const transmissionState = 48, ratios = 64;
+  const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
   function selectBody(color, stage) {
     if (local.userData.stage === stage && local.userData.color === color) return;
     removeKart(local);
@@ -512,7 +518,17 @@ async function loadGame() {
     length,
     removeKart,
     selectBody,
-    maxSpeed: bits.getFloat32(0, true),
+    maxSpeed,
+    resetGear() {
+      mem.setUint32(transmissionState, 0, true);
+      mem.setFloat32(transmissionState + 4, idleRpm, true);
+    },
+    driveForce(speed, limit) {
+      return engine.forwardDriveForce(transmissionState, ratios, gears, speed, idleRpm, redline, headroomRpm, peakTorque, limit);
+    },
+    engineRevs() {
+      return mem.getFloat32(transmissionState + 4, true) / redline;
+    },
     groundAt, contacts,
     stepVertical(oldGround, ground, dt) {
       engine.stepGroundSupport(height, verticalSpeed, oldGround, ground, stiffness, damping, dt, 32);
@@ -550,9 +566,10 @@ function drive(dt) {
   const boosting = performance.now() < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
+  const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
   let acceleration = 0;
-  if (boosting) acceleration = 8.5 * game.boost.Power;
-  else if (!airborne) acceleration = keys.has("ArrowUp") ? 8.5 : -1.8;
+  if (boosting) acceleration = driveAcceleration * game.boost.Power;
+  else if (!airborne) acceleration = keys.has("ArrowUp") ? driveAcceleration : -1.8;
   const braking = !airborne && keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
   speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
@@ -607,7 +624,7 @@ function tick(now) {
       accumulator -= 1 / 60;
     }
     if (now - lastSend >= 100) {
-      motor.update(speed, game.maxSpeed, keys.has("ArrowUp") || now < boostUntil, game.handling.gears ?? 4);
+      motor.update(speed, game.engineRevs(), keys.has("ArrowUp") || now < boostUntil);
       const position = [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
@@ -775,6 +792,7 @@ function connect() {
     laps = data.laps;
     distance = 0;
     speed = 0;
+    game.resetGear();
     direction = travel = verticalSpeed = 0;
     airborne = false;
     lateral = (slot - 2.5) * 1.9;
