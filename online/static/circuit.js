@@ -89,7 +89,8 @@ let last = 0,
   lastPosition = null,
   lastBroadcast = 0,
   goAt = 0,
-  lastDraw = 0;
+  lastDraw = 0,
+  nextDraw = 0;
 
 function status(text) {
   $("status").textContent = text;
@@ -641,10 +642,33 @@ async function loadGame() {
     positionSky();
     renderer.render(scene, camera);
   }
+  const renderScales = [1, 0.8, 0.65, 0.5];
+  let quality = 0, sampleMs = 0, sampleFrames = 0, fastWindows = 0;
+  function sizeBuffer() {
+    const ratio = Math.min(devicePixelRatio, 1.5, Math.sqrt(921600 / (innerWidth * innerHeight)));
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio * renderScales[quality]);
+  }
+  function adaptResolution(interval) {
+    if (document.hidden || interval >= 1000) {
+      sampleMs = sampleFrames = fastWindows = 0;
+      return;
+    }
+    sampleMs += interval;
+    sampleFrames++;
+    if (sampleMs < 2000) return;
+    const mean = sampleMs / sampleFrames;
+    sampleMs = sampleFrames = 0;
+    fastWindows = mean < 35 ? fastWindows + 1 : 0;
+    const previous = quality;
+    if (mean > 42 && quality < renderScales.length - 1) quality++;
+    else if (fastWindows >= 4 && quality > 0) {
+      quality--;
+      fastWindows = 0;
+    }
+    if (quality !== previous) sizeBuffer();
+  }
   function resize() {
-    const pixelBudget = 1280 * 720;
-    const ratio = Math.min(devicePixelRatio, 1.5, Math.sqrt(pixelBudget / (innerWidth * innerHeight)));
-    renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
+    sizeBuffer();
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     draw(1);
@@ -670,6 +694,7 @@ async function loadGame() {
   const damping = 4 * course.handling.damping / course.handling.mass;
   return {
     draw,
+    adaptResolution,
     sample,
     kart,
     length,
@@ -850,10 +875,13 @@ function tick(now) {
     game.lineMap?.update(socket.id, distance, game.length, laps, remotes);
     lastMapUpdate = now;
   }
-  if (now - lastDraw >= 1000 / 30 - 1) {
+  if (now >= nextDraw - 0.5) {
+    game.adaptResolution(now - lastDraw);
     if (!results.has(socket.id)) showStanding(now);
     game.draw(Math.min(0.1, (now - lastDraw) / 1000));
     lastDraw = now;
+    nextDraw += 1000 / 30;
+    if (nextDraw <= now) nextDraw = now + 1000 / 30;
   }
   frame = requestAnimationFrame(tick);
 }
@@ -1029,6 +1057,7 @@ function connect() {
     $("panel").hidden = true;
     $("touch").hidden = !matchMedia("(pointer:coarse)").matches;
     last = performance.now();
+    lastDraw = nextDraw = last;
     goAt = last + 2000;
     lastPosition = null;
     accumulator = 0;
