@@ -47,6 +47,8 @@ $("music").onclick = () => {
 const colors = [0xf05c3e, 0x42a9df, 0xfbd05a, 0x9dc868];
 const remotes = new Map();
 const results = new Map();
+const racerNames = new Map();
+let nextFinishReport = 0;
 let socket,
   game,
   invite,
@@ -580,6 +582,19 @@ function drive(dt) {
   game.contacts(distance, lateral, direction, localContact);
   game.stepVertical(previousGround, localContact.height, dt);
 }
+function showStanding(now) {
+  let place = 1 + results.size;
+  let field = place;
+  for (const [id, rival] of remotes) {
+    if (results.has(id)) continue;
+    field++;
+    const age = Math.max(0, Math.min(0.15, (now - rival.reportedAt) / 1000));
+    const gap = rival.targetD + rival.reportedSpeed * age - distance;
+    if (gap > 1 || (Math.abs(gap) <= 1 && rival.slot < slot)) place++;
+  }
+  const label = "Place " + place + "/" + field;
+  if ($("standing").textContent !== label) $("standing").textContent = label;
+}
 function tick(now) {
   if (!racing) return;
   const elapsed = Math.min(0.1, (now - last) / 1000);
@@ -601,9 +616,11 @@ function tick(now) {
       socket.volatile.emit("race:position", position);
       lastSend = now;
     }
-    if (distance >= laps * game.length) {
-      socket.emit("race:finish");
-    }
+  }
+  if (distance >= laps * game.length && !results.has(socket.id) && now >= nextFinishReport) {
+    $("hud").textContent = "Crossed the finish line";
+    socket.emit("race:finish", Math.round(laps * game.length * 100) / 100);
+    nextFinishReport = now + 750;
   }
   if (distance < laps * game.length) {
     const hud = $("hud");
@@ -623,12 +640,14 @@ function tick(now) {
     if (hud.textContent !== label) hud.textContent = label;
   }
   if (now - lastDraw >= 1000 / 30 - 1) {
+    if (!results.has(socket.id)) showStanding(now);
     game.draw(Math.min(0.1, (now - lastDraw) / 1000));
     lastDraw = now;
   }
   frame = requestAnimationFrame(tick);
 }
 function stop() {
+  $("standing").hidden = true;
   $("boost").hidden = true;
   heldItem = null;
   boostUntil = 0;
@@ -652,8 +671,10 @@ function updateRoom(room) {
     if (!drivers.some((p) => p.id === id)) {
       game.removeKart(r.model);
       remotes.delete(id);
+      if (!results.has(id)) racerNames.delete(id);
     }
   for (const p of drivers) {
+    racerNames.set(p.id, p.name);
     if (p.id === socket.id) {
       slot = p.slot;
       if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
@@ -667,7 +688,7 @@ function updateRoom(room) {
         model: game.kart(colors[p.slot - 1], p.body ?? 1),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
-        targetD: 0,
+        targetD: 0, reportedAt: 0, reportedSpeed: 0,
         targetL: (p.slot - 2.5) * 1.9,
         yaw: 0,
         targetYaw: 0,
@@ -688,7 +709,7 @@ function updateRoom(room) {
             ([id, rank]) =>
               rank +
               ". " +
-              (drivers.find((p) => p.id === id)?.name || "Driver"),
+              (racerNames.get(id) || "Driver"),
           )
           .join(" · "),
       );
@@ -734,6 +755,11 @@ function connect() {
   socket.on("room:state", updateRoom);
   socket.on("race:go", (data) => {
     results.clear();
+    for (const id of racerNames.keys()) {
+      if (id !== socket.id && !remotes.has(id)) racerNames.delete(id);
+    }
+    nextFinishReport = 0;
+    $("standing").hidden = false;
     collected.clear();
     heldItem = null;
     boostUntil = 0;
@@ -754,6 +780,7 @@ function connect() {
     height = game.contacts(0, lateral, 0, localContact).height;
     groundType = null;
     for (const r of remotes.values()) {
+      r.reportedAt = r.reportedSpeed = 0;
       r.d = r.targetD = r.yaw = r.targetYaw = r.lift = r.targetLift = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
     }
@@ -796,6 +823,10 @@ function connect() {
   socket.on("race:position", ([id, d, l, yaw = 0, lift = 0]) => {
     const r = remotes.get(id);
     if (r) {
+      const now = performance.now();
+      const seconds = (now - r.reportedAt) / 1000;
+      r.reportedSpeed = r.reportedAt && seconds > 0 ? Math.max(0, Math.min(60, (d - r.targetD) / seconds)) : 0;
+      r.reportedAt = now;
       r.targetD = d;
       r.targetL = l;
       r.targetYaw = yaw;
@@ -804,10 +835,17 @@ function connect() {
   });
   socket.on("race:finish", ([id, place]) => {
     results.set(id, place);
+    const rival = remotes.get(id);
+    if (rival) {
+      rival.targetD = laps * game.length;
+      rival.reportedSpeed = 0;
+      rival.targetLift = 0;
+    }
     if (id === socket.id) {
       $("boost").hidden = true;
       motor.stop();
       $("engine-sound").hidden = true;
+      $("standing").hidden = true;
       $("hud").textContent = "Finished · place " + place;
     }
   });

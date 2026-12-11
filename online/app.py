@@ -382,6 +382,13 @@ def hit_oil(room, client, distance, lateral):
             return
 
 
+def movement_budget(client, now):
+    start = client["lastPosition"]
+    elapsed = max(0, now - start)
+    boosted = max(0, min(now, client["boostUntil"]) - start)
+    return 45 * elapsed + 15 * boosted + 3
+
+
 @socketio.on("race:position")
 @synchronized
 def race_position(data):
@@ -399,8 +406,7 @@ def race_position(data):
     now = time.monotonic()
     delta = now - client["lastPosition"]
     progress = data[0] - client["distance"]
-    speed_limit = 60 if client["lastPosition"] < client["boostUntil"] else 45
-    if delta < 0.065 or progress < 0 or progress > delta * speed_limit + 3:
+    if delta < 0.065 or progress < 0 or progress > movement_budget(client, now):
         return
     if lift <= 2 and room.boosts and not client["item"] and now >= client["boostUntil"]:
         collect_item(room, client, data[0], data[1])
@@ -420,14 +426,27 @@ def check_finish(room):
 
 @socketio.on("race:finish")
 @synchronized
-def finish_race():
-    room = rooms.get(clients.get(request.sid, {}).get("roomCode"))
-    if (room and room.racing and request.sid not in room.finished
-            and clients[request.sid].get("distance", 0) >= room.laps * courses[room.course]["length"] - 15):
-        room.finished.add(request.sid)
-        room.finish_count += 1
-        socketio.emit("race:finish", [request.sid, room.finish_count], to=room.code)
-        check_finish(room)
+def finish_race(crossing=None):
+    client = clients.get(request.sid, {})
+    room = rooms.get(client.get("roomCode"))
+    if not room or not room.racing or request.sid in room.finished:
+        return
+    finish = room.laps * courses[room.course]["length"]
+    if crossing is None:
+        # Earlier clients sent a bare finish after a volatile position update.
+        if client["distance"] < finish - 15:
+            return
+    else:
+        if type(crossing) not in (int, float) or not finish - .01 <= crossing <= finish + .01:
+            return
+        now = time.monotonic()
+        if now < room.started_at or finish - client["distance"] > movement_budget(client, now):
+            return
+        client.update(distance=finish, lastPosition=now)
+    room.finished.add(request.sid)
+    room.finish_count += 1
+    socketio.emit("race:finish", [request.sid, room.finish_count], to=room.code)
+    check_finish(room)
 
 
 @socketio.on("signal:to-host")

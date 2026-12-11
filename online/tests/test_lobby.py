@@ -115,6 +115,30 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(room.finish_count, 0)
         self.assertEqual(target["distance"], 0)
 
+    def test_reliable_finish_after_lost_positions(self):
+        circuit = {"name": "Test", "file": "test.json", "length": 100.254}
+        with patch.dict(server.courses, {"TEST": circuit}):
+            host = self.host("LOSS", browser=True, course="TEST")
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "LOSS", "browser": True, "course": "TEST"})
+            host.emit("race:start")
+            room = server.rooms["LOSS"]
+            driver = server.clients[room.host_id]
+            host.emit("race:finish", 100.25)
+            self.assertFalse(room.finished)
+            room.started_at -= 5
+            driver["lastPosition"] -= 4
+            host.emit("race:position", [70, 0])
+            for invalid in (True, "100.25", 80, 105, 100.25):
+                host.emit("race:finish", invalid)
+                self.assertFalse(room.finished)
+            driver["lastPosition"] -= 1
+            host.emit("race:finish", 100.25)
+            host.emit("race:finish", 100.25)
+            self.assertEqual(driver["distance"], circuit["length"])
+            finishes = [e["args"][0] for e in guest.get_received() if e["name"] == "race:finish"]
+            self.assertEqual(finishes, [[room.host_id, 1]])
+
     def test_browser_room_routes_and_client_modes(self):
         self.host("CIRCUIT", browser=True, listed=True)
         self.assertEqual(self.http.get("/join?code=circuit").location, "/circuit/room/CIRCUIT")
