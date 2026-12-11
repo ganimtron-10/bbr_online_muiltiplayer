@@ -41,17 +41,30 @@ class RoadSurface:
             triangles = list(
                 struct.iter_unpack("<3H", data[end + 4 : end + 4 + 2 * index_count])
             )
-            self.meshes[key] = vertices, triangles
-        vertices, triangles = self.meshes[key]
+            offset = end + 4 + 2 * index_count
+            (tag_count,) = struct.unpack_from("<I", data, offset)
+            if tag_count != len(triangles):
+                raise ValueError(f"Unexpected triangle material count in {key}")
+            tags = data[offset + 4 : offset + 4 + tag_count]
+            offset += 4 + tag_count
+            (material_count,) = struct.unpack_from("<I", data, offset)
+            names = [
+                data[start : start + 32].split(b"\0", 1)[0].decode("ascii")
+                for start in range(offset + 4, offset + 4 + material_count * 44, 44)
+            ]
+            # The high three bits carry triangle flags.
+            materials = [names[tag & 31] for tag in tags]
+            self.meshes[key] = vertices, triangles, materials
+        vertices, triangles, materials = self.meshes[key]
         points = transformed(vertices, chain)
-        for indices in triangles:
+        for indices, material in zip(triangles, materials):
             a, b, c = (points[i] for i in indices)
             bx, by, bz = (v - u for u, v in zip(a, b))
             cx, cy, cz = (v - u for u, v in zip(a, c))
             det = bx * cy - cx * by
             if abs(det) < 0.001:
                 continue
-            triangle = a, bx, by, bz, cx, cy, cz, 1 / det
+            triangle = a, bx, by, bz, cx, cy, cz, 1 / det, material
             for x in range(
                 math.floor(min(a[0], b[0], c[0]) / 16),
                 math.floor(max(a[0], b[0], c[0]) / 16) + 1,
@@ -62,10 +75,10 @@ class RoadSurface:
                 ):
                     self.cells[x, y].append(triangle)
 
-    def height(self, x, y, reference):
-        best = None
+    def contact(self, x, y, reference):
+        best = (None, None)
         error = 6
-        for a, bx, by, bz, cx, cy, cz, inv_det in self.cells.get(
+        for a, bx, by, bz, cx, cy, cz, inv_det, material in self.cells.get(
             (math.floor(x / 16), math.floor(y / 16)), ()
         ):
             dx, dy = x - a[0], y - a[1]
@@ -74,15 +87,15 @@ class RoadSurface:
                 continue
             z = a[2] + bz * u + cz * v
             if abs(z - reference) < error:
-                best, error = z, abs(z - reference)
-        return None if best is None else round(best, 3)
+                best, error = (round(z, 3), material), abs(z - reference)
+        return best
 
     def profile(self, route):
         ends = route[1:] + route[:1]
         lengths = [math.dist(a[:3], b[:3]) for a, b in zip(route, ends)]
         angles = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(route, ends)]
         total = sum(lengths)
-        rows = []
+        heights, materials = [], []
         index, start = 0, 0
         count = math.ceil(total / 4)
         for row in range(count):
@@ -100,14 +113,14 @@ class RoadSurface:
                 angles[(index + 1) % len(route)] - angle, math.tau
             )
             heading = angle + 0.5 * ((t - 1) * turn_in + t * turn_out)
-            rows.append(
-                [
-                    self.height(
-                        x - offset * width * math.sin(heading),
-                        y + offset * width * math.cos(heading),
-                        z,
-                    )
-                    for offset in (-1, -0.5, 0, 0.5, 1)
-                ]
-            )
-        return rows
+            contacts = [
+                self.contact(
+                    x - offset * width * math.sin(heading),
+                    y + offset * width * math.cos(heading),
+                    z,
+                )
+                for offset in (-1, -0.5, 0, 0.5, 1)
+            ]
+            heights.append([height for height, _ in contacts])
+            materials.append([material for _, material in contacts])
+        return heights, materials

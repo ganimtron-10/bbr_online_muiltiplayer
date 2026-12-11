@@ -372,8 +372,14 @@ def build_course(assets, course, out, playlist):
     pickups = pickup_locations(assets, course, route)
     effect = document(assets.read("VuDBAsset/CarEffectDB"))["Boost"]
     boost = {key: effect[key] for key in ("Power", "Duration", "InstantRatio", "Speed")}
+    heights, materials = road_surface.profile(route)
+    material_ids = {entry["Name"]: index for index, entry in enumerate(surfaces)}
     bundle = dict(
-        roadHeights=road_surface.profile(route),
+        roadHeights=heights,
+        roadMaterials=[
+            [material_ids.get(material, -1) for material in row] for row in materials
+        ],
+        surfaceTypes=[{"name": entry["Name"], "friction": entry["Friction"]} for entry in surfaces],
         pickups=pickups,
         boost=boost,
         environment=environment,

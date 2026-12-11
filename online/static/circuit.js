@@ -58,6 +58,7 @@ let distance = 0,
   speed = 0,
   direction = 0,
   travel = 0,
+  groundType = null,
   verticalSpeed = 0,
   height = 0,
   laps = 1,
@@ -154,6 +155,14 @@ async function loadGame() {
     }
     const current = lane(row);
     return current + (lane((row + 1) % roadHeights.length) - current) * (along - Math.floor(along));
+  }
+  function groundAt(distance, lateral, width) {
+    if (!course.roadMaterials) return null;
+    const rows = course.roadMaterials;
+    const row = Math.round(distance * rows.length / length) % rows.length;
+    const lane = Math.max(0, Math.min(4, Math.round(2 + 2 * lateral / width)));
+    const surface = course.surfaceTypes[rows[row][lane]];
+    return surface?.name === "<none>" ? null : surface;
   }
   function sample(d, offset = 0) {
     const pos = ((d % length) + length) % length;
@@ -427,6 +436,7 @@ async function loadGame() {
     scene,
     paint,
     maxSpeed: bits.getFloat32(0, true),
+    groundAt,
     dragForce(speed) {
       // The track simulation keeps four wheels grounded. Drag opposes velocity
       // in every direction, so its longitudinal component is enough here.
@@ -447,6 +457,9 @@ function drive(dt) {
   const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
   const road = game.sample(distance);
   const config = game.handling;
+  groundType = game.groundAt(distance, lateral, road.width);
+  // Water uses a separate vehicle model in the original game.
+  const friction = groundType && groundType.name !== "Water" ? groundType.friction : config.sandFriction;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
   const boosting = performance.now() < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
@@ -460,12 +473,12 @@ function drive(dt) {
   speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
-  // Turn the chassis first. The tire contact direction catches up on loose sand.
+  // Surface friction controls how quickly the tires follow the chassis heading.
   const turnRate = Math.min(speed / 3, 1.7) / (1 + speed / 45);
   direction += side * turnRate * dt;
   travel +=
     (direction - travel) *
-    (1 - Math.exp(-config.sandFriction * (offRoad ? 7 : 13) * dt));
+    (1 - Math.exp(-friction * (offRoad ? 7 : 13) * dt));
   distance += speed * Math.cos(travel) * dt;
   lateral += speed * Math.sin(travel) * dt;
   const next = game.sample(distance, lateral);
@@ -521,6 +534,7 @@ function tick(now) {
           " · " +
           Math.round(speed * 3.6) +
           " km/h" +
+          (groundType ? " · " + groundType.name : "") +
           (now < boostUntil ? " · Boost" : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
@@ -641,8 +655,9 @@ function connect() {
     distance = 0;
     speed = 0;
     direction = travel = verticalSpeed = 0;
-    height = game.sample(0, lateral).z;
     lateral = (slot - 2.5) * 1.9;
+    height = game.sample(0, lateral).z;
+    groundType = null;
     for (const r of remotes.values()) {
       r.d = r.targetD = r.yaw = r.targetYaw = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
