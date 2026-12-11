@@ -73,8 +73,10 @@ class LobbyTests(unittest.TestCase):
         self.assertTrue(any(e["name"] == "race:go" for e in guest.get_received()))
         target = server.clients[room.host_id]
         target["lastPosition"] -= 3
-        host.emit("race:position", [24, -1])
-        self.assertEqual(guest.get_received()[0]["args"][0], [room.host_id, 24, -1])
+        host.emit("race:position", [24, -1, 8])
+        self.assertFalse(guest.get_received())
+        host.emit("race:position", [24, -1, .42])
+        self.assertEqual(guest.get_received()[0]["args"][0], [room.host_id, 24, -1, .42])
         host.emit("race:finish")
         self.assertFalse(room.finished)
         stranger = self.connect()

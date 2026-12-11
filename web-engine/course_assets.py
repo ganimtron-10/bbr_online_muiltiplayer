@@ -270,7 +270,16 @@ def prepare(apk, out):
         filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
         image.save(out / filename, quality=82)
         textures[material.lower()] = filename
+    buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
+    surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     bundle = dict(
+        handling={
+            "mass": buggy["Mass"],
+            "brakeForce": buggy["Engine"]["Max Braking Force"],
+            "sandFriction": next(s["Friction"] for s in surfaces if s["Name"] == "Sand"),
+            "spring": buggy["Suspension"]["Lower Spring Coeff"],
+            "damping": buggy["Suspension"]["Damping Coeff"],
+        },
         textures=textures,
         route=route,
         models=models,

@@ -14,7 +14,10 @@ let socket,
 let distance = 0,
   lateral = 0,
   speed = 0,
-  slide = 0,
+  direction = 0,
+  travel = 0,
+  verticalSpeed = 0,
+  height = 0,
   laps = 1,
   slot = 1;
 let last = 0,
@@ -259,20 +262,28 @@ async function loadGame() {
     return group;
   }
   const local = kart(colors[0]);
-  function pose(model, d, offset) {
+  function pose(model, d, offset, yaw, bodyHeight) {
     const p = sample(d, offset);
-    model.position.set(p.x, p.y, p.z + 0.12);
+    model.position.set(p.x, p.y, (bodyHeight ?? p.z) + 0.12);
+    p.angle += yaw;
     model.rotation.z = p.angle - Math.PI / 2;
     return p;
   }
   let cameraReady = false;
   function draw(dt) {
-    const p = pose(local, distance, lateral);
+    const p = pose(
+      local,
+      distance,
+      lateral,
+      direction,
+      racing ? height : undefined,
+    );
     for (const remote of remotes.values()) {
       const k = 1 - Math.exp(-15 * dt);
       remote.d += (remote.targetD - remote.d) * k;
       remote.l += (remote.targetL - remote.l) * k;
-      pose(remote.model, remote.d, remote.l);
+      remote.yaw += (remote.targetYaw - remote.yaw) * k;
+      pose(remote.model, remote.d, remote.l, remote.yaw);
     }
     const target = new T.Vector3(
       p.x - 7 * Math.cos(p.angle),
@@ -314,34 +325,47 @@ async function loadGame() {
     scene,
     paint,
     maxSpeed: bits.getFloat32(0, true),
+    handling: course.handling,
   };
 }
 
 function drive(dt) {
   const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
-  const p = game.sample(distance);
-  const shoulder = Math.abs(lateral) > p.width * 0.9;
-  const limit = game.maxSpeed * (shoulder ? 0.6 : 1);
-  speed = Math.min(
-    limit,
-    Math.max(
-      0,
-      speed +
-        dt * (keys.has("ArrowUp") ? 8.5 : -1.8) -
-        dt * (keys.has("ArrowDown") ? 19 : 0),
-    ),
+  const road = game.sample(distance);
+  const config = game.handling;
+  const offRoad = Math.abs(lateral) > road.width * 0.9;
+  const limit = game.maxSpeed * (offRoad ? 0.65 : 1);
+  const acceleration = keys.has("ArrowUp") ? 8.5 : -1.8;
+  const braking = keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
+  speed = Math.max(0, speed + (acceleration - braking) * dt);
+  if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
+
+  // Turn the chassis first. The tire contact direction catches up on loose sand.
+  const turnRate = Math.min(speed / 3, 1.7) / (1 + speed / 45);
+  direction += side * turnRate * dt;
+  travel +=
+    (direction - travel) *
+    (1 - Math.exp(-config.sandFriction * (offRoad ? 7 : 13) * dt));
+  distance += speed * Math.cos(travel) * dt;
+  lateral += speed * Math.sin(travel) * dt;
+  const next = game.sample(distance);
+  const curve = Math.atan2(
+    Math.sin(next.angle - road.angle),
+    Math.cos(next.angle - road.angle),
   );
-  const next = game.sample(distance + speed * dt);
-  const bend = Math.atan2(
-    Math.sin(next.angle - p.angle),
-    Math.cos(next.angle - p.angle),
-  );
-  slide += (side * speed * 0.4 - slide) * Math.min(1, dt * 5);
-  lateral = Math.max(
-    -p.width - 2,
-    Math.min(p.width + 2, lateral + slide * dt - bend * speed * 0.12),
-  );
-  distance += speed * dt;
+  direction = Math.max(-1.3, Math.min(1.3, direction - curve));
+  travel = Math.max(-1.3, Math.min(1.3, travel - curve));
+  const edge = next.width + 1;
+  if (Math.abs(lateral) >= edge && Math.sign(lateral) === Math.sign(travel)) {
+    lateral = Math.sign(lateral) * edge;
+    speed *= Math.exp(-1.6 * Math.abs(Math.sin(travel)) * dt);
+    direction *= Math.exp(-5 * dt);
+    travel *= Math.exp(-7 * dt);
+  }
+  const springForce =
+    (next.z - height) * config.spring - verticalSpeed * config.damping;
+  verticalSpeed += (springForce / config.mass) * dt;
+  height += verticalSpeed * dt;
 }
 function tick(now) {
   if (!racing) return;
@@ -357,6 +381,7 @@ function tick(now) {
       socket.volatile.emit("race:position", [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
+        Math.round(direction * 1000) / 1000,
       ]);
       lastSend = now;
     }
@@ -410,6 +435,8 @@ function updateRoom(room) {
         l: 0,
         targetD: 0,
         targetL: 0,
+        yaw: 0,
+        targetYaw: 0,
         slot: p.slot,
       });
   }
@@ -467,10 +494,11 @@ function connect() {
     laps = data.laps;
     distance = 0;
     speed = 0;
-    slide = 0;
+    direction = travel = verticalSpeed = 0;
+    height = game.sample(0).z;
     lateral = (slot - 2.5) * 1.9;
     for (const r of remotes.values()) {
-      r.d = r.targetD = 0;
+      r.d = r.targetD = r.yaw = r.targetYaw = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
     }
     $("panel").hidden = true;
@@ -481,11 +509,12 @@ function connect() {
     racing = true;
     frame = requestAnimationFrame(tick);
   });
-  socket.on("race:position", ([id, d, l]) => {
+  socket.on("race:position", ([id, d, l, yaw = 0]) => {
     const r = remotes.get(id);
     if (r) {
       r.targetD = d;
       r.targetL = l;
+      r.targetYaw = yaw;
     }
   });
   socket.on("race:finish", ([id, place]) => {
