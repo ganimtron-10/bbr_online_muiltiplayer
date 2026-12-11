@@ -108,7 +108,6 @@ async function loadGame() {
     antialias: false,
     powerPreference: "low-power",
   });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   const scene = new T.Scene();
   const environment = course.environment ?? {};
   scene.background = new T.Color(environment["Fog Color"] ?? 0x9fd7da);
@@ -486,7 +485,9 @@ async function loadGame() {
     renderer.render(scene, camera);
   }
   function resize() {
-    renderer.setSize(innerWidth, innerHeight, false);
+    const pixelBudget = 1280 * 720;
+    const ratio = Math.min(devicePixelRatio, 1.5, Math.sqrt(pixelBudget / (innerWidth * innerHeight)));
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     draw(1);
@@ -494,7 +495,7 @@ async function loadGame() {
   addEventListener("resize", resize);
   resize();
   mem.setUint32(512 + 0x128, 896, true);
-  mem.setFloat32(900, 82, true);
+  mem.setFloat32(900, course.handling.maxSpeedMph ?? 82, true);
   bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
   function selectBody(color, stage) {
     if (local.userData.stage === stage && local.userData.color === color) return;

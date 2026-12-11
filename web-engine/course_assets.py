@@ -92,6 +92,34 @@ def document(data):
     return result
 
 
+def car_speed(data, car, stage):
+    def children(node):
+        kind, count, offsets = struct.unpack_from("<III", data, node)
+        if kind != 5:
+            raise ValueError("Expected spreadsheet array")
+        return [node + offset for offset in struct.unpack_from(f"<{count}I", data, node + offsets)]
+
+    def string(cell):
+        if struct.unpack_from("<I", data, cell)[0] != 4:
+            raise ValueError("Expected spreadsheet text")
+        start = cell + struct.unpack_from("<I", data, cell + 8)[0]
+        return data[start:data.index(0, start)].decode()
+
+    header, *rows = children(8)
+    columns = [string(cell) for cell in children(header)]
+    car_col, stage_col, speed_col = (columns.index(key) for key in ("Car", "Stage", "Max Speed"))
+    for row in rows:
+        cells = children(row)
+        if string(cells[car_col]) != car:
+            continue
+        if struct.unpack_from("<i", data, cells[stage_col] + 8)[0] == stage:
+            kind = struct.unpack_from("<I", data, cells[speed_col])[0]
+            if kind not in (1, 2):
+                raise ValueError("Expected numeric maximum speed")
+            return struct.unpack_from("<i" if kind == 1 else "<f", data, cells[speed_col] + 8)[0]
+    raise ValueError(f"Missing speed for {car} stage {stage}")
+
+
 def mesh(data, assets):
     stream = io.BytesIO(data)
 
@@ -427,6 +455,7 @@ def build_course(assets, course, out, playlist):
         handling={
             "mass": buggy["Mass"],
             "gears": buggy["Engine"]["Gear Count"],
+            "maxSpeedMph": car_speed(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
             "dragCoefficient": buggy["Chassis"]["Drag Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(
