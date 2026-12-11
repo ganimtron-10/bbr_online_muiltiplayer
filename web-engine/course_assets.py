@@ -285,6 +285,30 @@ def pickup_locations(assets, course, route):
     return sorted(markers)
 
 
+def write_texture(assets, asset, out):
+    key = "VuTextureAsset/" + asset
+    if key not in assets.files:
+        return None
+    texture = assets.read(key)
+    if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
+        return None
+    width, height = struct.unpack_from("<II", texture, 46)
+    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+    if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
+        return None
+    rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
+    image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
+        "RGB"
+    )
+    image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    image.save(encoded, format="WEBP", quality=82)
+    content = encoded.getvalue()
+    filename = "texture-" + hashlib.sha256(content).hexdigest()[:32] + ".webp"
+    (out / filename).write_bytes(content)
+    return filename
+
+
 def write_textures(assets, models, out):
     textures = {}
     for material in sorted(
@@ -303,27 +327,9 @@ def write_textures(assets, models, out):
             .split(b"\0", 1)[0]
             .decode("ascii", errors="replace")
         )
-        key = "VuTextureAsset/" + asset
-        if key not in assets.files:
-            continue
-        texture = assets.read(key)
-        if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
-            continue
-        width, height = struct.unpack_from("<II", texture, 46)
-        size = ((width + 3) // 4) * ((height + 3) // 4) * 8
-        if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
-            continue
-        rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
-        image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
-            "RGB"
-        )
-        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
-        encoded = io.BytesIO()
-        image.save(encoded, format="WEBP", quality=82)
-        content = encoded.getvalue()
-        filename = "texture-" + hashlib.sha256(content).hexdigest()[:32] + ".webp"
-        (out / filename).write_bytes(content)
-        textures[material.lower()] = filename
+        filename = write_texture(assets, asset, out)
+        if filename:
+            textures[material.lower()] = filename
     return textures
 
 
@@ -334,7 +340,8 @@ def build_course(assets, course, out, playlist, mesh_cache):
     chassis = cars["Default"]["Chassis"] | buggy["Chassis"]
     bodies = [s["LOD 1 Model Asset"] for s in buggy["Stages"] if "LOD 1 Model Asset" in s]
     body = bodies[0]
-    wheel = "Car/Buggy/Buggy_Wheel_lod1"
+    tire = document(assets.read("VuDBAsset/WheelDB"))[buggy["FrontWheels"]]
+    wheel = tire["LOD 1 Model Asset"]
     driver = document(assets.read("VuDBAsset/DriverDB"))["Rad"]["LOD 2 Model Asset"]
     def read_mesh(name):
         if name not in mesh_cache:
@@ -498,6 +505,11 @@ def build_course(assets, course, out, playlist, mesh_cache):
         bodies=bodies,
         body=body,
         wheel=wheel,
+        wheelMotion={
+            "radius": tire["Radius"], "steerDegrees": cars["Default"]["Max Steering Angle"],
+            "blurDegreesPerSecond": tire["Blur Angular Velocity"],
+            "blurTexture": write_texture(assets, tire["Blur Skin"]["Textures"]["DiffuseTexture"], out),
+        },
         wheelAnchors=wheel_anchors(assets, buggy["Suspension"]),
     )
     file = out / ("beach.json" if course == "BeachA" else course + ".json")

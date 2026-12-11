@@ -449,13 +449,15 @@ def movement_budget(client, now):
 def race_position(data):
     client = clients.get(request.sid, {})
     room = rooms.get(client.get("roomCode"))
-    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) not in (2, 3, 4):
+    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) not in (2, 3, 4, 5):
         return
     if not all(type(v) in (int, float) and -100000 <= v <= 100000 for v in data):
         return
     if len(data) >= 3 and abs(data[2]) > 1.31:
         return
-    lift = data[3] if len(data) == 4 else 0
+    if len(data) == 5 and abs(data[4]) > 1:
+        return
+    lift = data[3] if len(data) >= 4 else 0
     if not 0 <= lift <= 64:
         return
     now = time.monotonic()

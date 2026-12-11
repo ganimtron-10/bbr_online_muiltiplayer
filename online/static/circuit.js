@@ -365,6 +365,37 @@ async function loadGame() {
       delete mat.userData.beforeGhost;
     }
   }
+  const motion = course.wheelMotion ?? {radius: 0.5, steerDegrees: 30, blurDegreesPerSecond: Infinity};
+  const maxSteer = T.MathUtils.degToRad(motion.steerDegrees);
+  const blurSpeed = T.MathUtils.degToRad(motion.blurDegreesPerSecond) * motion.radius;
+  const corners = Object.entries(anchors).map(([name, [x, y, z]]) => ({
+    x, y, z, front: name.startsWith("Front"), mirrored: x < 0,
+  }));
+  const wheelMatrix = new T.Matrix4();
+  const wheelRotation = new T.Euler(0, 0, 0, "ZYX");
+  let blurRequested = false;
+  function animateWheels(group, along, steer, velocity) {
+    const blur = velocity >= blurSpeed && motion.blurTexture;
+    if (blur && !blurRequested) {
+      blurRequested = true;
+      // The sharp wheel texture remains available if the optional blur skin fails.
+      loadTexture(motion.blurTexture).catch(() => {});
+    }
+    const blurMap = blur && textures.get(motion.blurTexture);
+    for (const wheels of group.userData.wheels) wheels.material.map = blurMap || wheels.userData.sharpMap;
+    if (group.userData.wheelDistance === along && group.userData.wheelSteer === steer) return;
+    group.userData.wheelDistance = along;
+    group.userData.wheelSteer = steer;
+    const spin = -along / motion.radius;
+    for (let i = 0; i < corners.length; i++) {
+      const {x, y, z, front, mirrored} = corners[i];
+      wheelRotation.x = mirrored ? -spin : spin;
+      wheelRotation.z = (mirrored ? Math.PI : 0) + (front ? steer * maxSteer : 0);
+      wheelMatrix.makeRotationFromEuler(wheelRotation).setPosition(x, y, z);
+      for (const wheels of group.userData.wheels) wheels.setMatrixAt(i, wheelMatrix);
+    }
+    for (const wheels of group.userData.wheels) wheels.instanceMatrix.needsUpdate = true;
+  }
   function kart(color, stage = 1, driverId = "Rad") {
     const group = new T.Group();
     group.userData.stage = stage;
@@ -418,17 +449,15 @@ async function loadGame() {
         status("Driver could not load. Showing Rez.");
       });
     }
+    group.userData.wheels = [];
     for (const { geo, name } of parts(course.wheel)) {
-      const wheels = new T.InstancedMesh(geo, material(0x333637, name), 4);
-      const transform = new T.Matrix4();
-      let index = 0;
-      for (const [x, y, z] of Object.values(anchors)) {
-        transform.makeRotationZ(x < 0 ? Math.PI : 0);
-        transform.setPosition(x, y, z);
-        wheels.setMatrixAt(index++, transform);
-      }
+      const wheels = new T.InstancedMesh(geo, material(0x333637, name), corners.length);
+      wheels.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      wheels.userData.sharpMap = wheels.material.map;
+      group.userData.wheels.push(wheels);
       group.add(wheels);
     }
+    animateWheels(group, 0, 0, 0);
     scene.add(group);
     return group;
   }
@@ -523,6 +552,7 @@ async function loadGame() {
       direction,
       localContact, racing ? height : undefined, dt,
     );
+    animateWheels(local, distance, racing ? steerInput() : 0, racing ? speed : 0);
     for (const remote of remotes.values()) {
       const k = 1 - Math.exp(-15 * dt);
       remote.d += (remote.targetD - remote.d) * k;
@@ -530,6 +560,7 @@ async function loadGame() {
       remote.yaw += (remote.targetYaw - remote.yaw) * k;
       contacts(remote.d, remote.l, remote.yaw, remote.contact);
       remote.lift += (remote.targetLift - remote.lift) * k;
+      animateWheels(remote.model, remote.d, racing ? remote.steer : 0, racing ? remote.reportedSpeed : 0);
       pose(remote.model, remote.d, remote.l, remote.yaw, remote.contact, remote.contact.height + remote.lift, dt);
     }
     target.set(
@@ -627,8 +658,12 @@ async function loadGame() {
   };
 }
 
+function steerInput() {
+  return Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+}
+
 function drive(dt) {
-  const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  const side = steerInput();
   const remainingOil = (oilyUntil - performance.now()) / 1000;
   const road = game.sample(distance);
   const config = game.handling;
@@ -708,7 +743,9 @@ function tick(now) {
         Math.round(lateral * 100) / 100,
         Math.round(direction * 1000) / 1000,
       ];
-      if (airborne) position.push(Math.round((height - localContact.height) * 100) / 100);
+      const steer = steerInput();
+      if (airborne || steer) position.push(airborne ? Math.round((height - localContact.height) * 100) / 100 : 0);
+      if (steer) position.push(steer);
       socket.volatile.emit("race:position", position);
       lastSend = now;
     }
@@ -794,7 +831,7 @@ function updateRoom(room) {
         l: (p.slot - 2.5) * 1.9,
         targetD: 0, reportedAt: 0, reportedSpeed: 0,
         targetL: (p.slot - 2.5) * 1.9,
-        yaw: 0,
+        steer: 0, yaw: 0,
         targetYaw: 0,
         slot: p.slot,
       });
@@ -890,7 +927,7 @@ function connect() {
     height = game.contacts(0, lateral, 0, localContact).height;
     groundType = null;
     for (const r of remotes.values()) {
-      r.reportedAt = r.reportedSpeed = 0;
+      r.steer = r.reportedAt = r.reportedSpeed = 0;
       r.d = r.targetD = r.yaw = r.targetYaw = r.lift = r.targetLift = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
     }
@@ -939,7 +976,7 @@ function connect() {
     game.removeSlick(id);
     if (driver === socket.id) oilyUntil = performance.now() + seconds * 1000;
   });
-  socket.on("race:position", ([id, d, l, yaw = 0, lift = 0]) => {
+  socket.on("race:position", ([id, d, l, yaw = 0, lift = 0, steer = 0]) => {
     const r = remotes.get(id);
     if (r) {
       const now = performance.now();
@@ -948,6 +985,7 @@ function connect() {
       r.reportedAt = now;
       r.targetD = d;
       r.targetL = l;
+      r.steer = steer;
       r.targetYaw = yaw;
       r.targetLift = lift;
     }
@@ -958,7 +996,7 @@ function connect() {
     const rival = remotes.get(id);
     if (rival) {
       rival.targetD = laps * game.length;
-      rival.reportedSpeed = 0;
+      rival.steer = rival.reportedSpeed = 0;
       rival.targetLift = 0;
     }
     if (id === socket.id) {
