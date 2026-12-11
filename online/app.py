@@ -321,7 +321,7 @@ def host_join(data):
     room.listed = data.get("listed") is True
 
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "host", "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
+    clients[sid] = {"roomCode": code, "role": "host", "startLights": data.get("startLights") is True, "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
     room.host_id = sid
     room.host_name = str(data.get("name") or "Host")[:24]
 
@@ -329,6 +329,7 @@ def host_join(data):
         "host:joined",
         {
             "room": public_room(room),
+            "serverClock": time.monotonic() * 1000,
             "invitePath": url_for("browser_race", room=code) if room.browser and not PUBLIC_URL else None,
             "playUrl": origin_url() + url_for("browser_race" if room.browser else "play", room=code),
         },
@@ -372,10 +373,10 @@ def player_join(data):
     )
     room.players[sid] = player
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "player", "slot": slot, "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
+    clients[sid] = {"roomCode": code, "role": "player", "slot": slot, "startLights": data.get("startLights") is True, "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
 
     player_payload = {"id": player.id, "name": player.name, "slot": player.slot}
-    emit("player:joined", {"room": public_room(room), "player": player_payload})
+    emit("player:joined", {"room": public_room(room), "serverClock": time.monotonic() * 1000, "player": player_payload})
     socketio.emit("player:joined", player_payload, to=room.host_id)
     emit_room(room)
 
@@ -386,7 +387,10 @@ def start_race():
     room = rooms.get(clients.get(request.sid, {}).get("roomCode"))
     if room and room.browser and room.host_id == request.sid and not room.racing:
         room.racing = True
-        room.started_at = time.monotonic() + 2
+        lights = courses[room.course].get("startLights")
+        if not all(clients[sid]["startLights"] for sid in (room.host_id, *room.players)):
+            lights = None
+        room.started_at = time.monotonic() + (lights["go"] if lights else 2)
         room.finished.clear()
         room.collected.clear()
         room.slicks.clear()
@@ -399,7 +403,8 @@ def start_race():
             clients[sid]["distance"] = 0
             clients[sid].update(speedBudget=speed_budget, lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
                                 item=None, boostUntil=0, ghostUntil=0, discoUntil=0, lift=0, usedAbility=False, swapToken=None, yaw=0)
-        socketio.emit("race:go", {"engine": tune, "handling": handling, "laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
+        socketio.emit("race:go", {"startLights": lights, "goClock": room.started_at * 1000,
+                                  "engine": tune, "handling": handling, "laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
                                   "telezorp": courses[room.course].get("telezorp"),
                                   "disco": courses[room.course].get("disco"),
                                   "ghost": courses[room.course].get("ghost")}, to=room.code)

@@ -171,3 +171,17 @@ footer button {
 }
 .local-marker { transform: translate(-50%, -80%); z-index: 1; }
 .line-marker.other-lap { opacity: var(--other-lap-opacity); filter: grayscale(1); }
+
+#start-light {
+  position: fixed;
+  top: 36%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  color: #ffe629;
+  font-size: clamp(3rem, 10vmin, 6.25rem);
+  line-height: 1;
+  font-weight: 900;
+  -webkit-text-stroke: 0.065em #a60200;
+  paint-order: stroke fill;
+}

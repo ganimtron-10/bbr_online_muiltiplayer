@@ -1,3 +1,4 @@
+import { raceStart } from "./race-start.mjs";
 import { raceGamepad } from "./race-gamepad.mjs";
 import { decodeCourseGeometry } from "./course-geometry.mjs";
 import { createLineMap } from "./line-map.mjs";
@@ -18,10 +19,18 @@ addEventListener("gamepaddisconnected", gamepad.discover);
 function pressed(key) {
   return controls.get(key).size > 0;
 }
+function throttleInput() {
+  return pressed("ArrowUp") ? 1 : gamepad.state.throttle;
+}
+let startSequence, startSettings, launchUntil = 0;
+function updateStartInput(now) {
+  startSequence?.input(now, throttleInput() > 0.5);
+}
 function releaseControls() {
   advancePhysics(performance.now());
   for (const sources of controls.values()) sources.clear();
   gamepad.clear();
+  updateStartInput(performance.now());
 }
 const motor = engineAudio($("engine-sound"));
 const soundtrack = $("soundtrack");
@@ -927,6 +936,12 @@ function steerInput() {
 }
 
 function drive(dt, stepTime) {
+  if (startSequence?.launch(stepTime)) {
+    const impulse = game.maxSpeed * startSettings.amount;
+    speed += impulse;
+    verticalSpeed += impulse * Math.tan(startSettings.angle * Math.PI / 180);
+    launchUntil = stepTime + startSettings.duration * 1000;
+  }
   const side = steerInput();
   const remainingOil = (oilyUntil - stepTime) / 1000;
   const road = game.sample(distance);
@@ -938,7 +953,7 @@ function drive(dt, stepTime) {
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
   const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
-  const throttle = pressed("ArrowUp") ? 1 : gamepad.state.throttle;
+  const throttle = throttleInput();
   const brake = pressed("ArrowDown") ? 1 : gamepad.state.brake;
   const driveDemand = boosting ? driveAcceleration * game.boost.Power : throttle * driveAcceleration;
   const brakeDemand = brake * config.brakeForce / config.mass;
@@ -1011,6 +1026,16 @@ function tick(now) {
   if (!$("ghost").hidden && $("ghost").disabled && now >= goAt) $("ghost").disabled = false;
   advancePhysics(now);
   if (document.hasFocus()) gamepad.poll();
+  if (startSequence) {
+    updateStartInput(now);
+    const light = $("start-light");
+    const label = startSequence.label(now);
+    if (label !== light.textContent) {
+      light.textContent = label;
+      light.hidden = !label;
+    }
+    if (now >= goAt + 1000) startSequence = null;
+  }
   if (now >= goAt && distance < laps * game.length) {
     if (now - lastSend >= 100) {
       motor.update(speed, game.engineRevs(), pressed("ArrowUp") || gamepad.state.throttle > 0 || now < boostUntil);
@@ -1041,7 +1066,7 @@ function tick(now) {
     const hud = $("hud");
     const label =
       now < goAt
-        ? "Starting in " + Math.ceil((goAt - now) / 1000)
+        ? (startSettings ? "Starting grid" : "Starting in " + Math.ceil((goAt - now) / 1000))
         : "Lap " +
           (1 + Math.floor(distance / game.length)) +
           "/" +
@@ -1050,6 +1075,7 @@ function tick(now) {
           Math.round(speed * 3.6) +
           " km/h" +
           (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
+          (now < launchUntil ? " · Boost start" : "") +
           (now < boostUntil ? " · Boost" : "") +
           (now < discoUntil ? " · Dance Fever" : "") +
           (now < oilyUntil ? " · Oily tires" : "") +
@@ -1077,6 +1103,9 @@ function clearGhosts() {
   $("ghost").hidden = true;
 }
 function stop() {
+  startSequence = null;
+  $("start-light").hidden = true;
+  $("start-light").textContent = "";
   game.lineMap?.stop();
   clearGhosts();
   $("standing").hidden = true;
@@ -1161,12 +1190,13 @@ function updateRoom(room) {
 function connect() {
   $("join").disabled = true;
   socket = io({ reconnection: false });
+  let joinedAt, clockOffset;
   socket.on("connect", () => {
     const data = {
       roomCode,
       course: document.body.dataset.course,
       browser: true,
-      telezorp: true, danceFever: true,
+      telezorp: true, danceFever: true, startLights: true,
       body: Number($("body").value),
       paint: selectedPaint(),
       decal: $("decal")?.value,
@@ -1183,10 +1213,12 @@ function connect() {
         listed: $("listed").checked,
         laps: Number($("laps").value),
       });
+    joinedAt = performance.now();
     socket.emit(host ? "host:join" : "player:join", data);
   });
   function accepted(data) {
     if (!data.room) return;
+    clockOffset = (joinedAt + performance.now()) / 2 - data.serverClock;
     joined = true;
     $("join").hidden = true;
     invite = new URL(data.invitePath || data.playUrl || location.pathname, location.origin).href;
@@ -1255,11 +1287,15 @@ function connect() {
     $("touch").hidden = !matchMedia("(pointer:coarse)").matches;
     last = performance.now();
     lastDraw = nextDraw = last;
-    goAt = last + 2000;
+    startSettings = data.startLights;
+    goAt = last + (startSettings?.go ?? 2) * 1000;
+    if (startSettings && Number.isFinite(clockOffset)) goAt = Math.min(goAt, data.goClock + clockOffset);
+    launchUntil = 0;
     lastPosition = null;
     accumulator = 0;
     gamepad.clear();
     gamepad.discover();
+    startSequence = startSettings ? raceStart(startSettings, goAt, throttleInput() > 0.5) : null;
     racing = true;
     if (!document.hidden) frame = requestAnimationFrame(tick);
   });
@@ -1469,6 +1505,7 @@ for (const ev of ["keydown", "keyup"])
       const source = e.code || e.key;
       if (ev === "keydown") sources.add(source);
       else sources.delete(source);
+      updateStartInput(performance.now());
     }
   });
 for (const button of document.querySelectorAll("[data-key]")) {
@@ -1478,10 +1515,12 @@ for (const button of document.querySelectorAll("[data-key]")) {
     button.setPointerCapture(event.pointerId);
     advancePhysics(performance.now());
     sources.add(event.pointerId);
+    updateStartInput(performance.now());
   };
   button.onlostpointercapture = (event) => {
     advancePhysics(performance.now());
     sources.delete(event.pointerId);
+    updateStartInput(performance.now());
   };
 }
 addEventListener("blur", releaseControls);

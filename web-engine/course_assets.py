@@ -751,10 +751,22 @@ def prepare(apk, out):
         "duration": victim["Duration"], "steering": victim["SteeringFactor"],
         "error": victim["SteeringErrorAmount"], "interval": victim["SteeringErrorInterval"],
     }
+    timing = {step["Event"]: step["Time"] for step in constants["StartLightSequence"]}
+    hud = document(assets.read("VuTemplateAsset/UI/HUD_StartLights"))["RootEntity"]["data"]
+    labels = {node["name"]: names[node["data"]["Properties"]["String ID"]]
+              for node in hud["ChildEntities"] if node["type"] == "VuUITextEntity"}
+    boost_start = effects["BoostStart"]
+    start_lights = {
+        "go": timing["Start"], "boostable": timing["Boostable"], "boostPoint": timing["BoostPoint"],
+        "phases": [[timing[str(i)], labels[f"StartText_{i:02}"]] for i in range(1, 4)]
+                  + [[timing["3"] + 1, labels["StartText_04"]], [timing["Start"], labels["StartText_Go"]]],
+        "amount": boost_start["Amount"], "angle": boost_start["Angle"], "duration": boost_start["Duration"],
+    }
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        courses[course]["startLights"] = start_lights
         courses[course]["disco"] = disco
         bundles[course]["camera"] = {
             "verticalFov": constants["Camera"]["VerticalFOV"],

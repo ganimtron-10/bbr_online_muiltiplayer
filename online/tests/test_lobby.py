@@ -268,6 +268,30 @@ class LobbyTests(unittest.TestCase):
             self.assertTrue(any(e["name"] == "race:zorp-missed" for e in host.get_received()))
             self.assertEqual(server.clients[room.host_id]["distance"], 0)
 
+    def test_start_lights_use_one_room_clock_and_support_older_clients(self):
+        settings = {"startLights": {"go": 5}}
+        with patch.dict(server.courses["BeachA"], settings):
+            host = self.host("LIGHTS", browser=True, startLights=True)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "LIGHTS", "browser": True, "startLights": True})
+            clock = next(e["args"][0]["serverClock"] for e in guest.get_received() if e["name"] == "player:joined")
+            host.emit("race:start")
+            def go(client):
+                return next(e["args"][0] for e in client.get_received() if e["name"] == "race:go")
+            data = go(host)
+            self.assertEqual(go(guest)["goClock"], data["goClock"])
+            self.assertGreaterEqual(data["goClock"] - clock, 5000)
+            self.assertEqual(data["startLights"], settings["startLights"])
+            room = server.rooms["LIGHTS"]
+            self.assertEqual(data["goClock"], room.started_at * 1000)
+            room.racing = False
+            legacy = self.connect()
+            legacy.emit("player:join", {"roomCode": "LIGHTS", "browser": True})
+            now = time.monotonic()
+            host.emit("race:start")
+            self.assertIsNone(go(host)["startLights"])
+            self.assertAlmostEqual(room.started_at - now, 2, delta=0.2)
+
     def test_dance_fever_hits_once_across_lap_line_and_resets_for_rematch(self):
         disco = {"speed": 200, "lifetime": 0.25, "radius": 20, "height": 4, "duration": 5}
         with patch.dict(server.courses["BeachA"], {"disco": disco, "length": 500, "drivers": {"Disco": "Disco Jimmy"}}):
