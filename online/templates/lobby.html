@@ -6,7 +6,9 @@
 </head>
 <body class="lobby"><main>
   <h1>Beach Buggy Racing</h1>
-  {% if prepared %}<p><a class="create-race" href="{{ url_for('new_browser_race') }}">Race BeachA in browser</a></p>{% endif %}
+  {% if prepared %}<form action="{{ url_for('new_browser_race') }}"><label for="course">Circuit</label>
+    <div><select id="course" name="course">{% for key, item in courses.items() %}<option value="{{key}}" {% if key=="BeachA" %}selected{% endif %}>{{item.name}}</option>{% endfor %}</select>
+    <button>Host browser race</button></div></form>{% endif %}
   <p>Host a split-screen race on Windows or join a friend from your browser.</p>
   <p><a class="create-race" href="{{ url_for('create') }}">Create room</a></p>
   <form action="{{ url_for('join_by_code') }}">
@@ -17,7 +19,7 @@
   <h2>Public races</h2>
   {% for room in available %}
     <a class="race-row" href="{{ url_for('browser_race' if room.browser else 'play', room=room.code) }}">
-      <strong>{{ room.host_name }}</strong><span>{{ room.players|length + 1 }} / {{ room.remote_limit + 1 }} racers</span>
+      <strong>{{ room.host_name }}</strong>{% if room.browser %}<span>{{courses[room.course].name}}</span>{% endif %}<span>{{ room.players|length + 1 }} / {{ room.remote_limit + 1 }} racers</span>
     </a>
   {% else %}<p>No public races have open seats.</p>{% endfor %}
   <a href="{{ url_for('index') }}">Refresh races</a>

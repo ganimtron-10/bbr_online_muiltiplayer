@@ -1,13 +1,15 @@
-"""Prepare the original BeachA route and low-detail model geometry for local play."""
+"""Prepare original racing circuits and low-detail model geometry for local play."""
 
 import argparse
 import gzip
 import hashlib
 import io
 import json
+import math
 import lzma
 from pathlib import Path
 import struct
+import zlib
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -22,19 +24,24 @@ THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
 
 class Archive:
     def __init__(self, data):
-        self.data = data
-        offset, count = struct.unpack_from("<II", data, 8)
         self.files = {}
+        self.add(data)
+
+    def add(self, data):
+        offset, count = struct.unpack_from("<II", data, 8)
         for _ in range(count):
             end = data.index(0, offset)
-            self.files[data[offset:end].decode()] = struct.unpack_from(
-                "<5I", data, end + 1
+            self.files[data[offset:end].decode()] = (
+                data,
+                struct.unpack_from("<5I", data, end + 1),
             )
             offset = end + 21
 
     def read(self, name):
-        offset, size, stored, _, flags = self.files[name]
-        data = self.data[offset : offset + stored]
+        source, (offset, size, stored, _, flags) = self.files[name]
+        data = source[offset : offset + stored]
+        if flags >> 16 == 1:
+            data = zlib.decompress(data)
         if flags >> 16 == 2:
             decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
             data = decoder.decompress(
@@ -145,14 +152,8 @@ def vector(props, name, default):
     return [axes.get(axis, default) for axis in "XYZ"]
 
 
-def prepare(apk, out):
-    with apk.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if digest != APK_HASH:
-        raise ValueError("Expected the original 1.2.22 (126) APK")
-    with ZipFile(apk) as package:
-        assets = Archive(package.read("assets/Assets.apf"))
-    root = document(assets.read("VuTemplateAsset/Levels/BeachA"))["RootEntity"]
+def build_course(assets, course, out, playlist):
+    root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
     body = "Car/Buggy/Buggy_A_lod1"
     wheel = "Car/Buggy/Buggy_Wheel_lod1"
     models = {
@@ -161,6 +162,7 @@ def prepare(apk, out):
     waypoints = {}
     scenery = []
     template_models = {}
+    environment = {}
 
     def load_model(draw):
         model = draw.get("LOD 1 Model Asset") or draw.get("Model Asset")
@@ -175,7 +177,7 @@ def prepare(apk, out):
         return model
 
     def visit(node, ancestors):
-        data = node["data"]
+        data = node.get("data", {})
         components = data.get("Components", {})
         props = components.get("VuTransformComponent", {}).get("Properties", {})
         pose = [
@@ -185,6 +187,14 @@ def prepare(apk, out):
         ]
         chain = ancestors + [pose] if props else ancestors
         kind = node["type"]
+        if kind == "VuGlobalGfxSettingsEntity":
+            settings = data.get("Properties", {})
+            for name in ("Fog Color", "Water Ambient Color"):
+                if name in settings:
+                    rgb = settings[name]
+                    environment[name] = rgb["R"] << 16 | rgb["G"] << 8 | rgb["B"]
+            environment["Fog Start"] = settings.get("Fog Start", 50)
+            environment["Fog End"] = settings.get("Fog End", 420)
         if kind == "VuAiWaypointEntity":
             refs = components["VuScriptComponent"].get("Refs", {})
             if data.get("Properties", {}).get("Start"):
@@ -196,11 +206,14 @@ def prepare(apk, out):
                 pose[2][0],
                 refs.get("NextPrimary", "").split("/")[-1],
             )
-        if kind.startswith(("#Plant/", "#Building/", "#Env/", "#Prop/")):
+        if (
+            kind.startswith(("#Plant/", "#Building/", "#Env/", "#Prop/"))
+            and "VuTemplateAsset/" + kind[1:] in assets.files
+        ):
             if kind not in template_models:
                 template = document(assets.read("VuTemplateAsset/" + kind[1:]))[
                     "RootEntity"
-                ]["data"]
+                ].get("data", {})
                 draw = (
                     template.get("Components", {})
                     .get("Vu3dDrawStaticModelComponent", {})
@@ -234,19 +247,6 @@ def prepare(apk, out):
         route.append([*position, width])
     if current != start or len(route) < 3:
         raise ValueError("Primary route did not close at the starting grid")
-    out.mkdir(parents=True, exist_ok=True)
-    playlist = []
-    with ZipFile(apk) as package:
-        expansion = Archive(package.read("assets/Expansion.apf"))
-    for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
-        stream = track["Stream"]
-        data = expansion.read("VuAudioStreamAsset/" + stream)
-        size, = struct.unpack_from("<I", data)
-        if size != len(data) - 4 or data[4:7] != b"ID3":
-            raise ValueError(f"Unexpected audio stream for {stream}")
-        filename = stream + ".mp3"
-        (out / filename).write_bytes(data[4:])
-        playlist.append({"file": filename, "volume": 10 ** (track["Volume"] / 20)})
     textures = {}
     for material in sorted(
         {part["material"] for pieces in models.values() for part in pieces}
@@ -285,11 +285,14 @@ def prepare(apk, out):
     buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     bundle = dict(
+        environment=environment,
         playlist=playlist,
         handling={
             "mass": buggy["Mass"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
-            "sandFriction": next(s["Friction"] for s in surfaces if s["Name"] == "Sand"),
+            "sandFriction": next(
+                s["Friction"] for s in surfaces if s["Name"] == "Sand"
+            ),
             "spring": buggy["Suspension"]["Lower Spring Coeff"],
             "damping": buggy["Suspension"]["Damping Coeff"],
         },
@@ -300,9 +303,49 @@ def prepare(apk, out):
         body=body,
         wheel=wheel,
     )
-    (out / "beach.json").write_text(
-        json.dumps(bundle, separators=(",", ":"), allow_nan=False)
+    file = out / ("beach.json" if course == "BeachA" else course + ".json")
+    file.write_text(json.dumps(bundle, separators=(",", ":"), allow_nan=False))
+    file.with_suffix(".json.gz").write_bytes(
+        gzip.compress(file.read_bytes(), compresslevel=6, mtime=0)
     )
+    print(
+        f"{len(route)} primary sectors, {len(models)} models, {len(scenery)} scenery placements"
+    )
+    return {
+        "file": file.name,
+        "length": sum(
+            math.dist(a[:3], b[:3]) for a, b in zip(route, route[1:] + route[:1])
+        ),
+    }
+
+
+def prepare(apk, out):
+    with apk.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != APK_HASH:
+        raise ValueError("Expected the original 1.2.22 (126) APK")
+    with ZipFile(apk) as package:
+        assets = Archive(package.read("assets/Assets.apf"))
+        assets.add(package.read("assets/Expansion.apf"))
+    out.mkdir(parents=True, exist_ok=True)
+    playlist = []
+    for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
+        stream = track["Stream"]
+        data = assets.read("VuAudioStreamAsset/" + stream)
+        (size,) = struct.unpack_from("<I", data)
+        if size != len(data) - 4 or data[4:7] != b"ID3":
+            raise ValueError(f"Unexpected audio stream for {stream}")
+        filename = stream + ".mp3"
+        (out / filename).write_bytes(data[4:])
+        playlist.append({"file": filename, "volume": 10 ** (track["Volume"] / 20)})
+    names = document(assets.read("VuStringAsset/en"))["Strings"]
+    courses = {}
+    for course in sorted(
+        key.removeprefix("Track_") for key in names if key.startswith("Track_")
+    ):
+        courses[course] = build_course(assets, course, out, playlist)
+        courses[course]["name"] = names["Track_" + course]
+    (out / "courses.json").write_text(json.dumps(courses))
     compile_apk(apk, out / "engine.wasm")
     three = out / "three.module.min.js"
     if (
@@ -317,12 +360,8 @@ def prepare(apk, out):
         if hashlib.sha256(code).hexdigest() != THREE_HASH:
             raise ValueError("Three.js dependency checksum mismatch")
         three.write_bytes(code)
-    for file in (out / "beach.json", three):
-        file.with_suffix(file.suffix + ".gz").write_bytes(
-            gzip.compress(file.read_bytes(), compresslevel=6, mtime=0)
-        )
-    print(
-        f"{len(route)} primary sectors, {len(models)} models, {len(scenery)} scenery placements"
+    three.with_suffix(".js.gz").write_bytes(
+        gzip.compress(three.read_bytes(), compresslevel=6, mtime=0)
     )
 
 

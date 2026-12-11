@@ -1,11 +1,11 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BeachA · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css"></head>
-<body data-room="{{room}}" data-host="{{1 if host else 0}}">
-<canvas id="view" aria-label="BeachA racing circuit"></canvas>
-<header><strong>BeachA</strong><span id="hud">Loading circuit…</span><audio id="soundtrack" preload="none"></audio><button id="music" hidden aria-pressed="false">Music</button></header>
-<section id="panel"><h1>BeachA</h1><p>Room <b>{{room}}</b></p>
+<title>{{courses[course].name}} · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css"></head>
+<body data-course="{{course}}" data-course-file="{{courses[course].file}}" data-room="{{room}}" data-host="{{1 if host else 0}}">
+<canvas id="view" aria-label="{{courses[course].name}} racing circuit"></canvas>
+<header><strong>{{courses[course].name}}</strong><span id="hud">Loading circuit…</span><audio id="soundtrack" preload="none"></audio><button id="music" hidden aria-pressed="false">Music</button></header>
+<section id="panel"><h1>{{courses[course].name}}</h1><p>Room <b>{{room}}</b></p>
 <label>Driver <input id="name" maxlength="24" value="{{'Host' if host else 'Player'}}"></label>
-{% if host %}<label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>
+{% if host %}<label>Circuit <select id="course">{% for key, item in courses.items() %}<option value="{{key}}" {% if key==course %}selected{% endif %}>{{item.name}}</option>{% endfor %}</select></label><label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>
 <label>Seats <select id="seats">{% for n in range(1,max_guests+1) %}<option value="{{n}}" {% if n==max_guests %}selected{% endif %}>{{n+1}}</option>{% endfor %}</select></label>
 <label><input id="listed" type="checkbox"> Public room</label>{% endif %}
 <button id="join" disabled>{{'Create room' if host else 'Join race'}}</button>

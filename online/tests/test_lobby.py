@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import app as server
 
@@ -99,7 +100,37 @@ class LobbyTests(unittest.TestCase):
         self.host("CIRCUIT", browser=True, listed=True)
         self.assertEqual(self.http.get("/join?code=circuit").location, "/circuit/room/CIRCUIT")
         self.assertIn(b"/circuit/room/CIRCUIT", self.http.get("/").data)
-        self.assertIn(b'aria-label="BeachA racing circuit"', self.http.get("/circuit/new", follow_redirects=True).data)
+        self.assertIn(b'aria-label="Paradise Beach racing circuit"', self.http.get("/circuit/new", follow_redirects=True).data)
         guest = self.connect()
         guest.emit("player:join", {"roomCode": "CIRCUIT"})
         self.assertEqual(guest.get_received()[0]["name"], "join:rejected")
+
+    def test_invite_and_finish_use_host_course(self):
+        circuit = {"name": "Crab Cove", "length": 1929.565, "file": "BeachB.json"}
+        with patch.dict(server.courses, {"BeachB": circuit}):
+            host = self.host("CRAB", browser=True, course="BeachB", laps=2, listed=True)
+            page = self.http.get("/circuit/room/CRAB?course=BeachA").data
+            self.assertIn(b'data-course-file="BeachB.json"', page)
+            self.assertIn(b'Crab Cove', self.http.get("/").data)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "CRAB", "browser": True, "course": "BeachA"})
+            self.assertEqual(guest.get_received()[0]["name"], "join:rejected")
+            guest.emit("player:join", {"roomCode": "CRAB", "browser": True, "course": "BeachB"})
+            self.assertEqual(guest.get_received()[0]["name"], "player:joined")
+            host.emit("race:start")
+            room = server.rooms["CRAB"]
+            driver = server.clients[room.host_id]
+            driver["lastPosition"] -= 120
+            host.emit("race:position", [1929, 0])
+            host.emit("race:finish")
+            self.assertFalse(room.finished)
+            driver["lastPosition"] -= 120
+            host.emit("race:position", [3860, 0])
+            host.emit("race:finish")
+            self.assertIn(room.host_id, room.finished)
+
+    def test_unknown_course_is_rejected_before_room_creation(self):
+        self.assertEqual(self.http.get("/circuit/new?course=missing").status_code, 404)
+        host = self.host("UNKNOWN", browser=True, course="missing")
+        self.assertEqual(host.get_received()[0]["name"], "error:message")
+        self.assertNotIn("UNKNOWN", server.rooms)

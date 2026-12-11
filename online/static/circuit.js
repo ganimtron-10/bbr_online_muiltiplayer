@@ -76,7 +76,7 @@ async function loadGame() {
   const base = "/static/local-game/";
   const [T, courseResponse, engineResponse] = await Promise.all([
     import(base + "three.module.min.js"),
-    fetch(base + "beach.json"),
+    fetch(base + document.body.dataset.courseFile),
     fetch(base + "engine.wasm"),
   ]);
   if (!courseResponse.ok || !engineResponse.ok)
@@ -95,8 +95,13 @@ async function loadGame() {
   });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   const scene = new T.Scene();
-  scene.background = new T.Color(0x9fd7da);
-  scene.fog = new T.FogExp2(0x9fd7da, 0.0045);
+  const environment = course.environment ?? {};
+  scene.background = new T.Color(environment["Fog Color"] ?? 0x9fd7da);
+  scene.fog = new T.Fog(
+    scene.background,
+    environment["Fog Start"] ?? 50,
+    environment["Fog End"] ?? 420,
+  );
   const camera = new T.PerspectiveCamera(63, 1, 0.15, 420);
   camera.up.set(0, 0, 1);
   scene.add(new T.HemisphereLight(0xfff4dd, 0x829a89, 2.4));
@@ -196,7 +201,9 @@ async function loadGame() {
   scene.add(finish);
   const sea = new T.Mesh(
     new T.PlaneGeometry(4000, 4000),
-    new T.MeshBasicMaterial({ color: 0x42a8b5 }),
+    new T.MeshBasicMaterial({
+      color: environment["Water Ambient Color"] ?? 0x42a8b5,
+    }),
   );
   sea.position.z = Math.min(...course.route.map((p) => p[2])) - 2;
   scene.add(sea);
@@ -507,7 +514,12 @@ function connect() {
   $("join").disabled = true;
   socket = io({ reconnection: false });
   socket.on("connect", () => {
-    const data = { roomCode, browser: true, name: $("name").value.trim() };
+    const data = {
+      roomCode,
+      course: document.body.dataset.course,
+      browser: true,
+      name: $("name").value.trim(),
+    };
     if (host)
       Object.assign(data, {
         remoteLimit: Number($("seats").value),
@@ -582,6 +594,12 @@ function connect() {
     message("Disconnected. Rejoin to race.");
   });
 }
+if (host)
+  $("course").onchange = (event) => {
+    const url = new URL(location.href);
+    url.searchParams.set("course", event.target.value);
+    location.assign(url);
+  };
 $("join").onclick = connect;
 $("start").onclick = () => socket.emit("race:start");
 $("invite").onclick = async () => {

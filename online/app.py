@@ -10,7 +10,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 from flask_socketio import SocketIO, close_room, emit, join_room
 
 
@@ -20,6 +20,11 @@ MAX_REMOTE_PLAYERS = min(3, max(1, int(os.environ.get("MAX_REMOTE_PLAYERS", "3")
 ROOM_CODE = re.compile(r"[A-Z0-9_-]{1,32}")
 
 app = Flask(__name__)
+catalog = Path(app.static_folder) / "local-game/courses.json"
+courses = json.loads(catalog.read_text()) if catalog.is_file() else {
+    "BeachA": {"name": "Paradise Beach", "length": 2258.95109323772, "file": "beach.json"}
+}
+app.jinja_env.globals["courses"] = courses
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", secrets.token_hex(16))
 app.jinja_env.globals["ice_servers"] = json.loads(os.environ.get(
     "ICE_SERVERS", '[{"urls":"stun:stun.l.google.com:19302"}]'
@@ -40,6 +45,7 @@ class Room:
     host_id: str | None = None
     host_name: str = "Host"
     browser: bool = False
+    course: str = "BeachA"
     racing: bool = False
     laps: int = 1
     started_at: float = 0
@@ -86,6 +92,7 @@ def public_room(room: Room) -> dict[str, object]:
         "hostId": room.host_id,
         "racing": room.racing,
         "laps": room.laps,
+        "course": room.course,
         "players": [
             {
                 "id": player.id,
@@ -153,7 +160,8 @@ def play(room: str):
 @app.get("/static/local-game/<asset>")
 def game_asset(asset):
     folder = Path(app.static_folder) / "local-game"
-    types = {"beach.json": "application/json", "three.module.min.js": "text/javascript"}
+    types = {entry["file"]: "application/json" for entry in courses.values()}
+    types["three.module.min.js"] = "text/javascript"
     if asset not in types:
         return send_from_directory(folder, asset)
     packed = asset + ".gz"
@@ -167,12 +175,20 @@ def game_asset(asset):
 
 @app.get("/circuit/new")
 def new_browser_race():
-    return redirect(url_for("browser_race", room=make_room_code(), host=1))
+    course = request.args.get("course", "BeachA")
+    if course not in courses:
+        abort(404)
+    return redirect(url_for("browser_race", room=make_room_code(), host=1, course=course))
 
 
 @app.get("/circuit/room/<room>")
+@synchronized
 def browser_race(room):
-    return render_template("circuit.html", room=room.upper(), host=request.args.get("host") == "1",
+    active = rooms.get(room.upper())
+    course = active.course if active else request.args.get("course", "BeachA")
+    if course not in courses:
+        abort(404)
+    return render_template("circuit.html", room=room.upper(), course=course, host=request.args.get("host") == "1",
                            max_guests=MAX_REMOTE_PLAYERS)
 
 
@@ -200,7 +216,12 @@ def host_join(data):
     if type(laps) is not int or laps not in (1, 2, 3):
         emit("error:message", "Select one to three laps.")
         return
+    course = data.get("course", "BeachA")
+    if not isinstance(course, str) or course not in courses:
+        emit("error:message", "Select an available course.")
+        return
     room = room_state(code)
+    room.course = course
     room.browser = data.get("browser") is True
     room.laps = laps
     room.remote_limit = limit
@@ -231,6 +252,9 @@ def player_join(data):
         emit("join:rejected", "No host is waiting in that room.")
         return
 
+    if room.browser and data.get("course", "BeachA") != room.course:
+        emit("join:rejected", "The room course has changed. Reload to join.")
+        return
     if room.racing or room.browser != (data.get("browser") is True):
         emit("join:rejected", "Race in progress or incompatible client.")
         return
@@ -305,9 +329,8 @@ def check_finish(room):
 @synchronized
 def finish_race():
     room = rooms.get(clients.get(request.sid, {}).get("roomCode"))
-    # The verified BeachA primary route measures 2,258.95 metres.
     if (room and room.racing and request.sid not in room.finished
-            and clients[request.sid].get("distance", 0) >= room.laps * 2258.95 - 15):
+            and clients[request.sid].get("distance", 0) >= room.laps * courses[room.course]["length"] - 15):
         room.finished.add(request.sid)
         room.finish_count += 1
         socketio.emit("race:finish", [request.sid, room.finish_count], to=room.code)
