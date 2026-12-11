@@ -337,6 +337,13 @@ async function loadGame() {
         ),
       );
     }
+    if (course.driver) {
+      for (const { geo, name } of parts(course.driver.model)) {
+        const driver = new T.Mesh(geo, material(0xffffff, name));
+        driver.position.fromArray(course.driver.offset);
+        group.add(driver);
+      }
+    }
     for (const { geo, name } of parts(course.wheel)) {
       const wheels = new T.InstancedMesh(geo, material(0x333637, name), 4);
       const transform = new T.Matrix4();

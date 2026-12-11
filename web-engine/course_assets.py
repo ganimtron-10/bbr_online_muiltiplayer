@@ -92,7 +92,7 @@ def document(data):
     return result
 
 
-def mesh(data):
+def mesh(data, assets):
     stream = io.BytesIO(data)
 
     def integer():
@@ -123,19 +123,22 @@ def mesh(data):
         ]
         count = integer()
         indices = struct.unpack(f"<{count}H", stream.read(count * 2))
-        uv = (
-            [
-                round(v, 5)
-                for i in range(0, length, stride)
-                for v in struct.unpack_from("<2f", vertices, i + 16)
-            ]
-            if stride >= 24
-            else []
-        )
-        buffers.append((positions, indices, uv))
+        buffers.append((positions, indices, vertices, stride))
+    uv_offsets = []
+    for material in materials:
+        key = "VuMaterialAsset/" + material
+        shader = assets.read(key) if key in assets.files else b""
+        vertex_shader = shader[4 : 4 + int.from_bytes(shader[:4], "little")]
+        uv_offsets.append(20 if b"attribute vec3 aTangent;" in vertex_shader else 16)
     parts = []
     for buf, material, low, high, first, triangles in groups:
-        positions, indices, uv = buffers[buf]
+        positions, indices, vertices, stride = buffers[buf]
+        offset = uv_offsets[material]
+        uv = (
+            [round(value, 5) for index in range(low, high + 1)
+             for value in struct.unpack_from("<2f", vertices, index * stride + offset)]
+            if stride >= offset + 8 else []
+        )
         section = indices[first : first + triangles * 3]
         if len(section) != triangles * 3 or min(section) < low or max(section) > high:
             raise ValueError("Invalid triangle range")
@@ -143,7 +146,7 @@ def mesh(data):
             dict(
                 material=materials[material],
                 positions=positions[3 * low : 3 * (high + 1)],
-                uv=uv[2 * low : 2 * (high + 1)],
+                uv=uv,
                 indices=[index - low for index in section],
             )
         )
@@ -237,8 +240,10 @@ def build_course(assets, course, out, playlist):
     bodies = [s["LOD 1 Model Asset"] for s in buggy["Stages"] if "LOD 1 Model Asset" in s]
     body = bodies[0]
     wheel = "Car/Buggy/Buggy_Wheel_lod1"
+    driver = document(assets.read("VuDBAsset/DriverDB"))["Rad"]["LOD 2 Model Asset"]
     models = {
-        name: mesh(assets.read("VuStaticModelAsset/" + name)) for name in [*bodies, wheel]
+        name: mesh(assets.read("VuStaticModelAsset/" + name), assets)
+        for name in [*bodies, wheel, driver]
     }
     road_surface = RoadSurface()
     waypoints = {}
@@ -253,7 +258,7 @@ def build_course(assets, course, out, playlist):
             return None
         if model not in models:
             try:
-                models[model] = mesh(assets.read(key))
+                models[model] = mesh(assets.read(key), assets)
             except ValueError:
                 return None
         return model
@@ -401,6 +406,7 @@ def build_course(assets, course, out, playlist):
         route=route,
         models=models,
         scenery=scenery,
+        driver={"model": driver, "offset": vector(buggy, "Driver Offset", 0)},
         bodies=bodies,
         body=body,
         wheel=wheel,
