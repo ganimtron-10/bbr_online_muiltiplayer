@@ -37,18 +37,21 @@ class LobbyTests(unittest.TestCase):
         private.disconnect()
         self.assertFalse(server.rooms)
 
-    def test_room_shares_selected_buggy_bodies(self):
-        with patch.dict(server.courses["BeachA"], {"bodyCount": 4}):
-            host = self.host("GARAGE", browser=True, body=3)
+    def test_room_shares_buggy_bodies_and_drivers(self):
+        with patch.dict(server.courses["BeachA"], {"bodyCount": 4, "drivers": {"Rad": "Rez", "Hula": "Leilani"}}):
+            host = self.host("GARAGE", browser=True, body=3, driver="Hula")
             guest = self.connect()
-            guest.emit("player:join", {"roomCode": "GARAGE", "browser": True, "body": 4})
+            guest.emit("player:join", {"roomCode": "GARAGE", "browser": True, "body": 4, "driver": "Rad"})
             state = server.public_room(server.rooms["GARAGE"])
+            self.assertEqual(state["hostDriver"], "Hula")
+            self.assertEqual(state["players"][0]["driver"], "Rad")
             self.assertEqual(state["hostBody"], 3)
             self.assertEqual(state["players"][0]["body"], 4)
             host.emit("race:start")
             self.assertEqual(server.public_room(server.rooms["GARAGE"])["players"], state["players"])
-            self.host("FALLBACK", browser=True, body=99)
+            self.host("FALLBACK", browser=True, body=99, driver=["bad"])
             self.assertEqual(server.rooms["FALLBACK"].host_body, 1)
+            self.assertEqual(server.rooms["FALLBACK"].host_driver, "Rad")
 
     def test_host_collision_and_cross_room_signals(self):
         owner = self.host("FIRST")

@@ -39,6 +39,7 @@ class Player:
     name: str
     slot: int
     body: int = 1
+    driver: str = "Rad"
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Room:
     host_id: str | None = None
     host_name: str = "Host"
     host_body: int = 1
+    host_driver: str = "Rad"
     browser: bool = False
     course: str = "BeachA"
     racing: bool = False
@@ -86,6 +88,11 @@ def body_choice(data, course):
     return 1
 
 
+def driver_choice(data, course):
+    choice = data.get("driver")
+    return choice if isinstance(choice, str) and choice in courses[course].get("drivers", {}) else "Rad"
+
+
 def make_room_code() -> str:
     return secrets.token_hex(3).upper()
 
@@ -104,6 +111,7 @@ def public_room(room: Room) -> dict[str, object]:
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
         "hostBody": room.host_body,
+        "hostDriver": room.host_driver,
         "hostId": room.host_id,
         "racing": room.racing,
         "laps": room.laps,
@@ -114,6 +122,7 @@ def public_room(room: Room) -> dict[str, object]:
                 "name": player.name,
                 "slot": player.slot,
                 "body": player.body,
+                "driver": player.driver,
                 "connected": True,
             }
             for player in room.players.values()
@@ -177,6 +186,8 @@ def play(room: str):
 def game_asset(asset):
     folder = Path(app.static_folder) / "local-game"
     types = {entry["file"]: "application/json" for entry in courses.values()}
+    if asset.startswith("driver-") and asset.endswith(".json") and (folder / (asset + ".gz")).is_file():
+        types[asset] = "application/json"
     types["three.module.min.js"] = "text/javascript"
     if asset not in types:
         return send_from_directory(folder, asset)
@@ -239,6 +250,7 @@ def host_join(data):
     room = room_state(code)
     room.course = course
     room.host_body = body_choice(data, course)
+    room.host_driver = driver_choice(data, course)
     room.boosts = data.get("boosts", True) is True
     room.oil_enabled = room.boosts and data.get("oil") is True and "oil" in courses[course]
     room.browser = data.get("browser") is True
@@ -291,6 +303,7 @@ def player_join(data):
         name=str(data.get("name") or f"Player {slot}")[:24],
         slot=slot,
         body=body_choice(data, room.course),
+        driver=driver_choice(data, room.course),
     )
     room.players[sid] = player
     join_room(code)

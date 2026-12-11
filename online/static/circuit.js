@@ -281,15 +281,26 @@ async function loadGame() {
   }
   const textures = new Map();
   const loader = new T.TextureLoader();
-  await Promise.all(
-    [...new Set(Object.values(course.textures))].map(async (file) => {
-      const tex = await loader.loadAsync(base + file);
-      tex.flipY = false;
-      tex.colorSpace = T.SRGBColorSpace;
-      tex.wrapS = tex.wrapT = T.RepeatWrapping;
-      textures.set(file, tex);
-    }),
-  );
+  async function loadTexture(file) {
+    const tex = await loader.loadAsync(base + file);
+    tex.flipY = false;
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    textures.set(file, tex);
+  }
+  await Promise.all([...new Set(Object.values(course.textures))].map(loadTexture));
+  const driverModels = new Map();
+  const driverOpacity = {};
+  async function loadDriver(id) {
+    const response = await fetch(base + "driver-" + encodeURIComponent(id) + ".json");
+    if (!response.ok) throw Error("Driver model unavailable");
+    const driver = await response.json();
+    await Promise.all([...new Set(Object.values(driver.textures))].filter(f => !textures.has(f)).map(loadTexture));
+    Object.assign(course.textures, driver.textures);
+    Object.assign(driverOpacity, driver.opacity);
+    course.models[driver.model] = driver.parts;
+    return driver.model;
+  }
   function material(color, name) {
     const map = textures.get(course.textures[name]);
     return new T.MeshLambertMaterial({
@@ -329,9 +340,10 @@ async function loadGame() {
       scene.add(mesh);
     }
   }
-  function kart(color, stage = 1) {
+  function kart(color, stage = 1, driverId = "Rad") {
     const group = new T.Group();
     group.userData.stage = stage;
+    group.userData.driverId = driverId;
     group.userData.color = color;
     const body = course.bodies?.[stage - 1] ?? course.body;
     for (const { geo, name } of parts(body)) {
@@ -349,12 +361,36 @@ async function loadGame() {
         ),
       );
     }
-    if (course.driver) {
-      for (const { geo, name } of parts(course.driver.model)) {
+    function seatDriver(model) {
+      for (const { geo, name } of parts(model)) {
         const driver = new T.Mesh(geo, material(0xffffff, name));
+        if (name in driverOpacity) {
+          driver.material.opacity = driverOpacity[name];
+          driver.material.transparent = true;
+          driver.material.depthWrite = false;
+        }
         driver.position.fromArray(course.driver.offset);
         group.add(driver);
       }
+    }
+    if (course.driver && driverId === "Rad") seatDriver(course.driver.model);
+    else if (course.driver) {
+      if (!driverModels.has(driverId)) {
+        driverModels.set(driverId, loadDriver(driverId).catch(error => {
+          driverModels.delete(driverId);
+          throw error;
+        }));
+      }
+      driverModels.get(driverId).then(model => {
+        if (!group.parent) return;
+        seatDriver(model);
+        if (!racing) draw(1);
+      }).catch(() => {
+        if (!group.parent) return;
+        seatDriver(course.driver.model);
+        if (!racing) draw(1);
+        status("Driver could not load. Showing Rez.");
+      });
     }
     for (const { geo, name } of parts(course.wheel)) {
       const wheels = new T.InstancedMesh(geo, material(0x333637, name), 4);
@@ -503,10 +539,10 @@ async function loadGame() {
     throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
   const transmissionState = 48, ratios = 64;
   const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
-  function selectBody(color, stage) {
-    if (local.userData.stage === stage && local.userData.color === color) return;
+  function selectKart(color, stage, driverId = "Rad") {
+    if (local.userData.stage === stage && local.userData.color === color && local.userData.driverId === driverId) return;
     removeKart(local);
-    local = kart(color, stage);
+    local = kart(color, stage, driverId);
     if (!racing) draw(1);
   }
   const stiffness = 4 * course.handling.spring / course.handling.mass;
@@ -517,7 +553,7 @@ async function loadGame() {
     kart,
     length,
     removeKart,
-    selectBody,
+    selectKart,
     maxSpeed,
     resetGear() {
       mem.setUint32(transmissionState, 0, true);
@@ -682,7 +718,7 @@ function stop() {
 }
 function updateRoom(room) {
   const drivers = [
-    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1 },
+    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1, driver: room.hostDriver },
     ...room.players,
   ];
   for (const [id, r] of remotes)
@@ -696,14 +732,14 @@ function updateRoom(room) {
     if (p.id === socket.id) {
       slot = p.slot;
       if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
-      game.selectBody(colors[slot - 1], p.body ?? 1);
+      game.selectKart(colors[slot - 1], p.body ?? 1, p.driver);
       continue;
     }
     if (!remotes.has(p.id))
       remotes.set(p.id, {
         contact: {},
         lift: 0, targetLift: 0,
-        model: game.kart(colors[p.slot - 1], p.body ?? 1),
+        model: game.kart(colors[p.slot - 1], p.body ?? 1, p.driver),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
         targetD: 0, reportedAt: 0, reportedSpeed: 0,
@@ -745,6 +781,7 @@ function connect() {
       course: document.body.dataset.course,
       browser: true,
       body: Number($("body").value),
+      driver: $("driver")?.value ?? "Rad",
       name: $("name").value.trim(),
     };
     if (host)
@@ -938,7 +975,8 @@ addEventListener("blur", () => keys.clear());
 loadGame()
   .then((g) => {
     game = g;
-    $("body").onchange = () => game.selectBody(colors[0], Number($("body").value));
+    $("body").onchange = () => game.selectKart(colors[0], Number($("body").value), $("driver")?.value);
+    if ($("driver")) $("driver").onchange = $("body").onchange;
     $("body").onchange();
     $("join").disabled = false;
     $("hud").textContent = "Ready";

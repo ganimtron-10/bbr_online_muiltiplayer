@@ -284,6 +284,45 @@ def pickup_locations(assets, course, route):
     return sorted(markers)
 
 
+def write_textures(assets, models, out):
+    textures = {}
+    for material in sorted(
+        {part["material"] for pieces in models.values() for part in pieces}
+    ):
+        key = "VuMaterialAsset/" + material
+        if key not in assets.files:
+            continue
+        shader = assets.read(key)
+        tag = b"DiffuseTexture\0"
+        i = shader.rfind(tag)
+        if i < 0:
+            continue
+        asset = (
+            shader[i + len(tag) + 4 :]
+            .split(b"\0", 1)[0]
+            .decode("ascii", errors="replace")
+        )
+        key = "VuTextureAsset/" + asset
+        if key not in assets.files:
+            continue
+        texture = assets.read(key)
+        if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
+            continue
+        width, height = struct.unpack_from("<II", texture, 46)
+        size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+        if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
+            continue
+        rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
+        image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
+            "RGB"
+        )
+        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
+        image.save(out / filename, quality=82)
+        textures[material.lower()] = filename
+    return textures
+
+
 def build_course(assets, course, out, playlist):
     root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
     buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
@@ -396,41 +435,7 @@ def build_course(assets, course, out, playlist):
         route.append([*position, width])
     if current != start or len(route) < 3:
         raise ValueError("Primary route did not close at the starting grid")
-    textures = {}
-    for material in sorted(
-        {part["material"] for pieces in models.values() for part in pieces}
-    ):
-        key = "VuMaterialAsset/" + material
-        if key not in assets.files:
-            continue
-        shader = assets.read(key)
-        tag = b"DiffuseTexture\0"
-        i = shader.rfind(tag)
-        if i < 0:
-            continue
-        asset = (
-            shader[i + len(tag) + 4 :]
-            .split(b"\0", 1)[0]
-            .decode("ascii", errors="replace")
-        )
-        key = "VuTextureAsset/" + asset
-        if key not in assets.files:
-            continue
-        texture = assets.read(key)
-        if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
-            continue
-        width, height = struct.unpack_from("<II", texture, 46)
-        size = ((width + 3) // 4) * ((height + 3) // 4) * 8
-        if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
-            continue
-        rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
-        image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
-            "RGB"
-        )
-        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
-        filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
-        image.save(out / filename, quality=82)
-        textures[material.lower()] = filename
+    textures = write_textures(assets, models, out)
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     pickups = pickup_locations(assets, course, route)
     effects = document(assets.read("VuDBAsset/CarEffectDB"))
@@ -530,11 +535,38 @@ def prepare(apk, out):
         (out / filename).write_bytes(data[4:])
         playlist.append({"file": filename, "volume": 10 ** (track["Volume"] / 20)})
     names = document(assets.read("VuStringAsset/en"))["Strings"]
+    drivers = {}
+    for key, entry in document(assets.read("VuDBAsset/DriverDB")).items():
+        model = entry.get("LOD 2 Model Asset")
+        if not model:
+            continue
+        drivers[key] = names["Driver_" + key]
+        if key != "Rad":
+            pieces = mesh(assets.read("VuStaticModelAsset/" + model), assets)
+            textures = write_textures(assets, {model: pieces}, out)
+            transparent = {}
+            for piece in pieces:
+                material = piece["material"]
+                shader = assets.read("VuMaterialAsset/" + material)
+                field = b"DiffuseAlpha\0" + struct.pack("<I", 1)
+                alpha = shader.rfind(field)
+                if alpha < 0:
+                    continue
+                opacity = struct.unpack_from("<f", shader, alpha + len(field))[0]
+                if 0 <= opacity < 1:
+                    transparent[material.lower()] = opacity
+            file = out / f"driver-{key}.json"
+            file.write_text(json.dumps(
+                {"model": model, "parts": pieces, "textures": textures, "opacity": transparent},
+                separators=(",", ":")
+            ))
+            file.with_suffix(".json.gz").write_bytes(gzip.compress(file.read_bytes(), compresslevel=6, mtime=0))
     courses = {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         courses[course] = build_course(assets, course, out, playlist)
+        courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
     (out / "courses.json").write_text(json.dumps(courses))
     compile_apk(apk, out / "engine.wasm")
