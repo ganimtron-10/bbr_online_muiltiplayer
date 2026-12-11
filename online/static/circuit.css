@@ -41,11 +41,32 @@ header strong {
   top: 50%;
   transform: translate(-50%, -50%);
   width: min(92vw, 23rem);
-  padding: 1.3rem;
+  display: flex;
+  flex-direction: column;
   background: #14373bf2;
   border-radius: 14px;
   max-height: 80dvh;
+  overflow: hidden;
+}
+.room-settings {
   overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1.3rem;
+}
+.room-settings select, .room-settings input:not([type="checkbox"]) {
+  min-width: 0;
+  max-width: 65%;
+}
+.room-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.65rem 1.3rem;
+  border-top: 1px solid #547473;
+}
+.room-actions button {
+  min-height: 44px;
 }
 h1 {
   margin: 0;
@@ -98,11 +119,11 @@ footer button {
   color: white;
 }
 
-@media (min-width: 760px) {
+@media (min-width: 760px), (min-width: 560px) and (orientation: landscape) {
   #panel {
     left: 1rem;
     transform: translateY(-50%);
-    width: min(34vw, 23rem);
+    width: clamp(16rem, 34vw, 23rem);
   }
 }
 @media (max-width: 759px) and (orientation: portrait) {
@@ -118,6 +139,9 @@ footer button {
 }
 
 @media (max-width: 759px) {
+  .room-settings { padding: 0.85rem 1rem; }
+  .room-settings h1 { font-size: 1.4rem; }
+  .room-actions { padding-inline: 1rem; }
   header {
     flex-wrap: wrap;
     gap: 0.25rem 0.7rem;
