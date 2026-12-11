@@ -283,7 +283,7 @@ def host_join(data):
     room.listed = data.get("listed") is True
 
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "host"}
+    clients[sid] = {"roomCode": code, "role": "host", "canSwap": data.get("telezorp") is True}
     room.host_id = sid
     room.host_name = str(data.get("name") or "Host")[:24]
 
@@ -331,7 +331,7 @@ def player_join(data):
     )
     room.players[sid] = player
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "player", "slot": slot}
+    clients[sid] = {"roomCode": code, "role": "player", "slot": slot, "canSwap": data.get("telezorp") is True}
 
     player_payload = {"id": player.id, "name": player.name, "slot": player.slot}
     emit("player:joined", {"room": public_room(room), "player": player_payload})
@@ -352,8 +352,9 @@ def start_race():
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
             clients[sid].update(lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
-                                item=None, boostUntil=0, ghostUntil=0, usedAbility=False)
+                                item=None, boostUntil=0, ghostUntil=0, usedAbility=False, swapToken=None, yaw=0)
         socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
+                                  "telezorp": courses[room.course].get("telezorp"),
                                   "ghost": courses[room.course].get("ghost")}, to=room.code)
         emit_room(room)
 
@@ -416,6 +417,71 @@ def use_ghost():
         socketio.emit("race:ghost", sid, to=room.code)
 
 
+def telezorp_gap(room, source, target):
+    if target == source or target not in clients or target in room.finished:
+        return math.inf
+    rival = clients[target]
+    if not rival["canSwap"] or rival["swapToken"] or time.monotonic() < rival["ghostUntil"]:
+        return math.inf
+    gap = rival["distance"] - clients[source]["distance"]
+    return gap if gap > 0 else math.inf
+
+
+def resolve_telezorp(room, start, source, target, settings):
+    socketio.sleep(settings["duration"])
+    with room_lock:
+        if rooms.get(room.code) is not room or not room.racing or room.started_at != start:
+            return
+        if source not in clients or source in room.finished:
+            return
+        if clients[source]["swapToken"] or telezorp_gap(room, source, target) > settings["range"]:
+            socketio.emit("race:zorp-missed", to=source)
+            return
+        poses = []
+        for sid in (target, source):
+            driver = clients[sid]
+            poses.append([driver["distance"], driver["lateral"], driver["yaw"]])
+        token = secrets.token_hex(6)
+        now = time.monotonic()
+        moves = []
+        for sid, pose in zip((source, target), poses):
+            driver = clients[sid]
+            driver["distance"], driver["lateral"], driver["yaw"] = pose
+            # Ignore pre-swap movement already in flight until this browser applies the swap.
+            driver.update(lastPosition=now, swapToken=token)
+            moves.append([sid, *pose])
+        socketio.emit("race:zorp-swap", [token, moves], to=room.code)
+
+
+@socketio.on("race:zorp")
+@synchronized
+def use_telezorp():
+    sid = request.sid
+    driver = clients.get(sid, {})
+    room = rooms.get(driver.get("roomCode"))
+    if not room or not room.racing or sid in room.finished or time.monotonic() < room.started_at:
+        return
+    choice = room.host_driver if sid == room.host_id else room.players[sid].driver
+    settings = courses[room.course].get("telezorp")
+    if choice != "Alien" or not settings or not driver["canSwap"] or driver["usedAbility"] or driver["swapToken"]:
+        return
+    driver["usedAbility"] = True
+    target = min((room.host_id, *room.players), key=lambda rival: telezorp_gap(room, sid, rival))
+    if telezorp_gap(room, sid, target) > settings["range"]:
+        emit("race:zorp-missed")
+        return
+    socketio.emit("race:zorp-lock", [sid, target], to=room.code)
+    socketio.start_background_task(resolve_telezorp, room, room.started_at, sid, target, settings)
+
+
+@socketio.on("race:zorp-ready")
+@synchronized
+def acknowledge_swap(token):
+    client = clients.get(request.sid)
+    if client and isinstance(token, str) and token == client.get("swapToken"):
+        client["swapToken"] = None
+
+
 def hit_oil(room, client, distance, lateral):
     course = courses[room.course]
     length = course["length"]
@@ -448,7 +514,7 @@ def movement_budget(client, now):
 def race_position(data):
     client = clients.get(request.sid, {})
     room = rooms.get(client.get("roomCode"))
-    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) not in (2, 3, 4, 5):
+    if not room or not room.racing or request.sid in room.finished or client.get("swapToken") or not isinstance(data, list) or len(data) not in (2, 3, 4, 5):
         return
     if not all(type(v) in (int, float) and -100000 <= v <= 100000 for v in data):
         return
@@ -468,6 +534,7 @@ def race_position(data):
         collect_item(room, client, data[0], data[1])
     if lift <= 0.15 and room.slicks and now >= client["ghostUntil"]:
         hit_oil(room, client, data[0], data[1])
+    client["yaw"] = data[2] if len(data) >= 3 else 0
     client["lateral"] = data[1]
     client["distance"] = data[0]
     client["lastPosition"] = now
@@ -485,7 +552,7 @@ def check_finish(room):
 def finish_race(crossing=None):
     client = clients.get(request.sid, {})
     room = rooms.get(client.get("roomCode"))
-    if not room or not room.racing or request.sid in room.finished:
+    if not room or not room.racing or request.sid in room.finished or client.get("swapToken"):
         return
     finish = room.laps * courses[room.course]["length"]
     if crossing is None:

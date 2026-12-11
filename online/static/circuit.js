@@ -57,6 +57,7 @@ const results = new Set();
 const racerNames = new Map();
 let nextFinishReport = 0, lastMapUpdate = 0;
 let ghostConfig, selectedDriver;
+let zorpNotice = "", zorpNoticeUntil = 0;
 const ghostEnds = new Map();
 let socket,
   game,
@@ -821,7 +822,8 @@ function tick(now) {
           (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
           (now < boostUntil ? " · Boost" : "") +
           (now < oilyUntil ? " · Oily tires" : "") +
-          (ghostEnds.has(socket.id) ? " · Ghost Ride" : "");
+          (ghostEnds.has(socket.id) ? " · Ghost Ride" : "") +
+          (now < zorpNoticeUntil ? " · " + zorpNotice : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
   if (now - lastMapUpdate >= 100) {
@@ -924,6 +926,7 @@ function connect() {
       roomCode,
       course: document.body.dataset.course,
       browser: true,
+      telezorp: true,
       body: Number($("body").value),
       driver: $("driver")?.value ?? "Rad",
       name: $("name").value.trim(),
@@ -961,7 +964,10 @@ function connect() {
     boostUntil = 0;
     clearGhosts();
     ghostConfig = data.ghost;
-    $("ghost").hidden = !(ghostConfig && selectedDriver === "Skeleton");
+    zorpNoticeUntil = 0;
+    const canZorp = data.telezorp && selectedDriver === "Alien";
+    $("ghost").textContent = canZorp ? "TeleZorp (Q)" : "Ghost Ride (Q)";
+    $("ghost").hidden = !canZorp && !(ghostConfig && selectedDriver === "Skeleton");
     $("ghost").disabled = true;
     pickupMode = !!data.boosts;
     oilMode = !!data.oil;
@@ -1025,6 +1031,43 @@ function connect() {
     if (owner === socket.id) {
       heldItem = null;
       $("boost").hidden = true;
+    }
+  });
+  function showZorp(text, seconds = 2) {
+    zorpNotice = text;
+    zorpNoticeUntil = performance.now() + seconds * 1000;
+  }
+  socket.on("race:zorp-lock", ([source, target]) => {
+    if (source === socket.id) {
+      $("ghost").hidden = true;
+      showZorp("Locking onto " + racerNames.get(target));
+    } else if (target === socket.id) showZorp("TeleZorp locked on");
+  });
+  socket.on("race:zorp-missed", () => {
+    $("ghost").hidden = true;
+    showZorp("TeleZorp missed");
+  });
+  socket.on("race:zorp-swap", ([token, moves]) => {
+    if (!racing) return;
+    for (const [id, along, lane, yaw] of moves) {
+      if (id === socket.id) {
+        distance = along;
+        lateral = lane;
+        direction = travel = yaw;
+        height = game.contacts(distance, lateral, direction, localContact).height;
+        verticalSpeed = 0;
+        airborne = false;
+        lastPosition = null;
+        socket.emit("race:zorp-ready", token);
+        showZorp("TeleZorp");
+      } else {
+        const rival = remotes.get(id);
+        if (!rival) continue;
+        rival.d = rival.targetD = along;
+        rival.l = rival.targetL = lane;
+        rival.yaw = rival.targetYaw = yaw;
+        rival.lift = rival.targetLift = rival.reportedSpeed = rival.reportedAt = 0;
+      }
     }
   });
   socket.on("race:ghost", (id) => {
@@ -1104,7 +1147,7 @@ function activateItem() {
 }
 $("ghost").onclick = () => {
   if (racing && !$("ghost").hidden && performance.now() >= goAt && distance < laps * game.length)
-    socket.emit("race:ghost");
+    socket.emit(selectedDriver === "Alien" ? "race:zorp" : "race:ghost");
 };
 $("boost").onclick = activateItem;
 addEventListener("keydown", (e) => {

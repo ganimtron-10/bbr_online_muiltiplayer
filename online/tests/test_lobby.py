@@ -1,3 +1,4 @@
+import time
 import unittest
 from unittest.mock import patch
 
@@ -158,6 +159,58 @@ class LobbyTests(unittest.TestCase):
         self.assertGreaterEqual(snapshot[1]["elapsedMs"], snapshot[0]["elapsedMs"])
         host.emit("race:start")
         self.assertEqual(server.public_room(room)["results"], [])
+
+    def test_telezorp_swaps_positions_and_requires_fresh_input(self):
+        settings = {"drivers": {"Alien": "B'Zorp"}, "telezorp": {"range": 120, "duration": 0}}
+        with patch.dict(server.courses["BeachA"], settings):
+            host = self.host("ZORP", browser=True, driver="Alien", telezorp=True)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "ZORP", "browser": True, "telezorp": True})
+            room = server.rooms["ZORP"]
+            source = server.clients[room.host_id]
+            target_id = next(iter(room.players))
+            target = server.clients[target_id]
+            host.emit("race:start")
+            host.emit("race:zorp")
+            self.assertFalse(source["usedAbility"])
+            room.started_at -= 5
+            target.update(distance=80, lateral=3, yaw=.4)
+            guest.emit("race:zorp")
+            self.assertFalse(target["usedAbility"])
+            host.emit("race:zorp")
+            deadline = time.monotonic() + 2
+            while not source["swapToken"] and time.monotonic() < deadline:
+                server.socketio.sleep(.01)
+            token = source["swapToken"]
+            self.assertTrue(token)
+            self.assertEqual((source["distance"], source["lateral"], source["yaw"]), (80, 3, .4))
+            self.assertEqual(target["distance"], 0)
+            target["lastPosition"] -= 4
+            guest.emit("race:zorp-ready", "stale")
+            guest.emit("race:position", [80, 3])
+            self.assertEqual(target["distance"], 0)
+            guest.emit("race:zorp-ready", token)
+            guest.emit("race:position", [4, 0])
+            self.assertEqual(target["distance"], 4)
+            host.emit("race:zorp-ready", token)
+            target["distance"] = 90
+            host.emit("race:zorp")
+            self.assertEqual(source["distance"], 80)
+            self.assertEqual(sum(event["name"] == "race:zorp-lock" for event in host.get_received()), 1)
+
+    def test_telezorp_misses_outside_range(self):
+        settings = {"drivers": {"Alien": "B'Zorp"}, "telezorp": {"range": 120, "duration": 2}}
+        with patch.dict(server.courses["BeachA"], settings):
+            host = self.host("MISS", browser=True, driver="Alien", telezorp=True)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "MISS", "browser": True, "telezorp": True})
+            host.emit("race:start")
+            room = server.rooms["MISS"]
+            room.started_at -= 5
+            server.clients[next(iter(room.players))]["distance"] = 121
+            host.emit("race:zorp")
+            self.assertTrue(any(e["name"] == "race:zorp-missed" for e in host.get_received()))
+            self.assertEqual(server.clients[room.host_id]["distance"], 0)
 
     def test_ghost_ride_blocks_oil_once_per_race(self):
         settings = {"drivers": {"Skeleton": "McSkelly"}, "ghost": {"duration": 8},

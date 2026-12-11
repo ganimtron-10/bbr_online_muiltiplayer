@@ -543,6 +543,7 @@ def build_course(assets, course, out, playlist, mesh_cache):
             "color": [ghost["OverrideColor"][key] for key in ("R", "G", "B")],
         },
         "pickups": pickups,
+        "telezorp": {"range": effects["Alien"]["Range"], "duration": effects["Alien"]["Duration"]},
         "boostSeconds": boost["Duration"],
         "oil": oil,
         "length": sum(
