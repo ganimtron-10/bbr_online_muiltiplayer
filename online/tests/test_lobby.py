@@ -37,6 +37,21 @@ class LobbyTests(unittest.TestCase):
         private.disconnect()
         self.assertFalse(server.rooms)
 
+    def test_room_code_errors_keep_players_in_lobby(self):
+        for code, status in (("bad/code", 400), ("missing", 404)):
+            page = self.http.get("/join", query_string={"code": code})
+            self.assertEqual(page.status_code, status)
+            self.assertIn(b'aria-describedby="join-error"', page.data)
+            self.assertIn(b'action="/join"', page.data)
+        host = self.host("BUSY", browser=True, remoteLimit=1)
+        guest = self.connect()
+        guest.emit("player:join", {"roomCode": "BUSY", "browser": True})
+        page = self.http.get("/join?code=busy")
+        self.assertEqual(page.status_code, 409)
+        self.assertIn(b"room is full", page.data)
+        host.emit("race:start")
+        self.assertIn(b"race is underway", self.http.get("/join?code=busy").data)
+
     def test_room_shares_buggy_bodies_and_drivers(self):
         with patch.dict(server.courses["BeachA"], {"bodyCount": 4, "drivers": {"Rad": "Rez", "Hula": "Leilani"}}):
             host = self.host("GARAGE", browser=True, body=3, driver="Hula")

@@ -974,6 +974,7 @@ function connect() {
     joined = false;
     $("start").hidden = true;
     $("invite").hidden = true;
+    $("invite-field").hidden = true;
     $("join").hidden = false;
     $("join").disabled = false;
     message("Disconnected. Rejoin to race.");
@@ -1006,7 +1007,12 @@ $("invite").onclick = async () => {
     await navigator.clipboard.writeText(invite);
     status("Invite copied.");
   } catch {
-    status(invite);
+    $("invite-field").hidden = false;
+    const field = $("invite-url");
+    field.value = invite;
+    field.focus();
+    field.select();
+    status("Copy the selected link to invite a driver.");
   }
 };
 const aliases = {

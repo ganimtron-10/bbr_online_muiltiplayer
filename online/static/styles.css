@@ -993,6 +993,7 @@ h2 {
 .lobby form { margin: 2rem 0; }
 .lobby form div, .race-row { display: flex; gap: .75rem; align-items: center; }
 .lobby form input { width: 12rem; max-width: 55%; }
-.lobby .create-race, .race-row { padding: .8rem 1rem; border-radius: 8px; }
-.lobby .create-race { display: inline-block; background: var(--accent); color: #071b15; font-weight: 700; }
+.race-row { padding: .8rem 1rem; border-radius: 8px; }
+.lobby form:first-of-type button { background: var(--accent); color: #071b15; }
+.lobby #join-error { color: #ffb5ad; }
 .lobby .race-row { background: var(--panel); justify-content: space-between; margin-bottom: .5rem; }

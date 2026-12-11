@@ -1,6 +1,14 @@
 # BBR Online Multiplayer
 
-**Play Beach Buggy Racing Remix split-screen races online with friends — no game mods, and your friends don't install anything.**
+## Browser multiplayer
+
+Open the server’s home page, pick a circuit and choose **Create browser room**. Choose your driver, buggy body and room settings, then select **Create room** to open the lobby. Friends can use the invite link, enter the room code on the home page, or join a listed public race. Once everyone is in, select **Start race**.
+
+This partial port uses the original Beach Buggy Racing APK’s assets and WebAssembly driving routines. Each browser renders its own race. The server hosts the files and relays room and race events. [Browser build, setup and supported features](web-engine/README.md)
+
+## Windows split-screen streaming
+
+The Windows host app streams Beach Buggy Racing Remix to friends’ browsers.
 
 ![BBR Muiltiplayer Host app](assets/host-app.png)
 

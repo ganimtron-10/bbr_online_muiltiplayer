@@ -148,14 +148,19 @@ def origin_url() -> str:
     return request.host_url.rstrip("/")
 
 
-@app.get("/")
-@synchronized
-def index():
+def lobby_page(code="", error=None):
     available = sorted(
         (room for room in rooms.values() if room.listed and room.host_id and not room.racing and first_open_slot(room)),
         key=lambda room: room.created_at,
     )
-    return render_template("lobby.html", available=available, prepared=(Path(app.static_folder) / "local-game/beach.json").is_file())
+    return render_template("lobby.html", available=available, code=code, error=error,
+                           prepared=(Path(app.static_folder) / "local-game/beach.json").is_file())
+
+
+@app.get("/")
+@synchronized
+def index():
+    return lobby_page()
 
 
 @app.get("/join")
@@ -163,8 +168,15 @@ def index():
 def join_by_code():
     code = request.args.get("code", "").strip().upper()
     if not ROOM_CODE.fullmatch(code):
-        return "Enter a valid room code.", 400
-    return redirect(url_for("browser_race" if rooms.get(code) and rooms[code].browser else "play", room=code))
+        return lobby_page(code[:32], "Use letters, numbers, hyphens or underscores for the room code."), 400
+    room = rooms.get(code)
+    if not room or not room.host_id:
+        return lobby_page(code, "No host is waiting in that room. Check the code and try again."), 404
+    if room.racing:
+        return lobby_page(code, "That race is underway. Join after the finish."), 409
+    if first_open_slot(room) is None:
+        return lobby_page(code, "That room is full. Try another room."), 409
+    return redirect(url_for("browser_race" if room.browser else "play", room=code))
 
 
 @app.get("/create")
