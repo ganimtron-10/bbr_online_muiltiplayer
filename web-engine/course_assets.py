@@ -340,22 +340,74 @@ def write_textures(assets, models, out):
     return textures
 
 
-def build_course(assets, course, out, playlist, mesh_cache):
-    root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
+def vehicle_stages(assets, key):
+    stages = document(assets.read("VuDBAsset/CarDB"))[key]["Stages"]
+    car_ratings = assets.read("VuSpreadsheetAsset/Cars")
+    engines, handling_stages = [], []
+    for index, stage in enumerate(stages):
+        ratings = car_stage_ratings(car_ratings, key, index)
+        engines.append({
+            "idleRpm": stage["Engine"]["Min RPM"], "redline": stage["Engine"]["Max RPM"],
+            "maxSpeedMph": ratings["maxSpeedMph"], "horsepower": ratings["horsepower"],
+        })
+        handling_stages.append({key: ratings[key] for key in ("steeringFactor", "tractionFactor")})
+    return engines, handling_stages
+
+
+def vehicle_setup(assets, out, key):
     cars = document(assets.read("VuDBAsset/CarDB"))
-    buggy = cars["Buggy"]
-    chassis = cars["Default"]["Chassis"] | buggy["Chassis"]
-    bodies = [s["LOD 1 Model Asset"] for s in buggy["Stages"] if "LOD 1 Model Asset" in s]
+    car = cars[key]
+    chassis = cars["Default"]["Chassis"] | car["Chassis"]
+    bodies = [s["LOD 1 Model Asset"] for s in car["Stages"] if "LOD 1 Model Asset" in s]
     body = bodies[0]
-    tire = document(assets.read("VuDBAsset/WheelDB"))[buggy["FrontWheels"]]
+    tire = document(assets.read("VuDBAsset/WheelDB"))[car["FrontWheels"]]
     wheel = tire["LOD 1 Model Asset"]
     driver = document(assets.read("VuDBAsset/DriverDB"))["Rad"]["LOD 2 Model Asset"]
+    surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
+    return dict(
+        handling={
+            "mass": car["Mass"],
+            "gears": car["Engine"]["Gear Count"],
+            "idleRpm": car["Stages"][0]["Engine"]["Min RPM"],
+            "redline": car["Stages"][0]["Engine"]["Max RPM"],
+            "headroomRpm": car["Engine"]["Headroom RPM"],
+            **car_stage_ratings(assets.read("VuSpreadsheetAsset/Cars"), key, 0),
+            "steering": {
+                "lowSpeed": chassis["Slow Steering Boat Speed"], "highSpeed": chassis["Fast Steering Boat Speed"],
+                "lowRate": chassis["Slow Steering Speed"], "highRate": chassis["Fast Steering Speed"],
+                "airRate": chassis["Air Steering Speed"],
+            },
+            "dragCoefficient": chassis["Drag Coeff"],
+            "longFriction": tire["Long Friction Coeff"],
+            "brakeForce": car["Engine"]["Max Braking Force"],
+            "sandFriction": next(
+                s["Friction"] for s in surfaces if s["Name"] == "Sand"
+            ),
+            "spring": car["Suspension"]["Lower Spring Coeff"],
+            "damping": car["Suspension"]["Damping Coeff"],
+        },
+        driver={"model": driver, "offset": vector(car, "Driver Offset", 0)},
+        bodies=bodies,
+        body=body,
+        wheel=wheel,
+        wheelMotion={
+            "radius": tire["Radius"], "steerDegrees": cars["Default"]["Max Steering Angle"],
+            "blurDegreesPerSecond": tire["Blur Angular Velocity"],
+            "blurTexture": write_texture(assets, tire["Blur Skin"]["Textures"]["DiffuseTexture"], out),
+        },
+        wheelAnchors=wheel_anchors(assets, car["Suspension"]),
+    )
+
+
+def build_course(assets, course, out, playlist, mesh_cache, vehicle):
+    root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
+    bodies = vehicle["bodies"]
     def read_mesh(name):
         if name not in mesh_cache:
             mesh_cache[name] = mesh(assets.read("VuStaticModelAsset/" + name), assets)
         return mesh_cache[name]
 
-    models = {name: read_mesh(name) for name in [*bodies, wheel, driver]}
+    models = {name: read_mesh(name) for name in [*bodies, vehicle["wheel"], vehicle["driver"]["model"]]}
     road_surface = RoadSurface()
     waypoints = {}
     scenery = []
@@ -499,41 +551,11 @@ def build_course(assets, course, out, playlist, mesh_cache):
         oil=oil,
         environment=environment,
         playlist=playlist,
-        handling={
-            "mass": buggy["Mass"],
-            "gears": buggy["Engine"]["Gear Count"],
-            "idleRpm": buggy["Stages"][0]["Engine"]["Min RPM"],
-            "redline": buggy["Stages"][0]["Engine"]["Max RPM"],
-            "headroomRpm": buggy["Engine"]["Headroom RPM"],
-            **car_stage_ratings(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
-            "steering": {
-                "lowSpeed": chassis["Slow Steering Boat Speed"], "highSpeed": chassis["Fast Steering Boat Speed"],
-                "lowRate": chassis["Slow Steering Speed"], "highRate": chassis["Fast Steering Speed"],
-                "airRate": chassis["Air Steering Speed"],
-            },
-            "dragCoefficient": chassis["Drag Coeff"],
-            "longFriction": tire["Long Friction Coeff"],
-            "brakeForce": buggy["Engine"]["Max Braking Force"],
-            "sandFriction": next(
-                s["Friction"] for s in surfaces if s["Name"] == "Sand"
-            ),
-            "spring": buggy["Suspension"]["Lower Spring Coeff"],
-            "damping": buggy["Suspension"]["Damping Coeff"],
-        },
+        **vehicle,
         textures=textures,
         route=route,
         models=models,
         scenery=scenery,
-        driver={"model": driver, "offset": vector(buggy, "Driver Offset", 0)},
-        bodies=bodies,
-        body=body,
-        wheel=wheel,
-        wheelMotion={
-            "radius": tire["Radius"], "steerDegrees": cars["Default"]["Max Steering Angle"],
-            "blurDegreesPerSecond": tire["Blur Angular Velocity"],
-            "blurTexture": write_texture(assets, tire["Blur Skin"]["Textures"]["DiffuseTexture"], out),
-        },
-        wheelAnchors=wheel_anchors(assets, buggy["Suspension"]),
     )
     file = out / ("beach.json" if course == "BeachA" else course + ".json")
     print(
@@ -728,16 +750,28 @@ def prepare(apk, out):
         for entry in document(assets.read("VuDBAsset/DecalDB")) if entry["Name"] != "None"
     }
     skin = document(assets.read("VuDBAsset/CarSkinDB"))["Buggy"]
-    buggy_stages = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Stages"]
-    car_ratings = assets.read("VuSpreadsheetAsset/Cars")
-    engines, handling_stages = [], []
-    for index, stage in enumerate(buggy_stages):
-        ratings = car_stage_ratings(car_ratings, "Buggy", index)
-        engines.append({
-            "idleRpm": stage["Engine"]["Min RPM"], "redline": stage["Engine"]["Max RPM"],
-            "maxSpeedMph": ratings["maxSpeedMph"], "horsepower": ratings["horsepower"],
-        })
-        handling_stages.append({key: ratings[key] for key in ("steeringFactor", "tractionFactor")})
+    engines, handling_stages = vehicle_stages(assets, "Buggy")
+    buggy = vehicle_setup(assets, out, "Buggy")
+    rally = vehicle_setup(assets, out, "Rally")
+    rally_models = {name: mesh(assets.read("VuStaticModelAsset/" + name), assets)
+                    for name in [*rally["bodies"], rally["wheel"]]}
+    rally["textures"] = write_textures(assets, rally_models, out)
+    rally["models"] = rally_models
+    rally_skin = document(assets.read("VuDBAsset/CarSkinDB"))["Rally"]
+    rally["decalColor"] = paints[rally_skin["DecalColor"]]
+    rally_car = document(assets.read("VuDBAsset/CarDB"))["Rally"]
+    audio_event = rally_car["Engine"]["Audio"]["Run"]
+    extract_race_audio(assets, sound_library, out, audio_event, [])
+    rally_file = "vehicle-Rally.json"
+    content = json.dumps(rally, separators=(",", ":"), allow_nan=False).encode()
+    (out / rally_file).write_bytes(content)
+    (out / (rally_file + ".gz")).write_bytes(gzip.compress(content, compresslevel=6, mtime=0))
+    rally_engines, rally_handling = vehicle_stages(assets, "Rally")
+    (out / "vehicles.json").write_text(json.dumps({"Rally": {
+        "name": names["Car_Rally"], "file": rally_file, "bodyCount": len(rally["bodies"]),
+        "defaultDecal": rally_skin["Decal"], "audio": audio_event.split("/")[-1].lower(),
+        "engines": rally_engines, "handlingStages": rally_handling,
+    }}))
     courses, bundles, mesh_cache = {}, {}, {}
     camera = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Camera"]
     missile = effects["Disco"]["MissileData"]
@@ -765,7 +799,7 @@ def prepare(apk, out):
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
-        bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache, buggy)
         courses[course]["startLights"] = start_lights
         courses[course]["disco"] = disco
         bundles[course]["camera"] = {

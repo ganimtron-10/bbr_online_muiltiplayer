@@ -32,7 +32,7 @@ function releaseControls() {
   gamepad.clear();
   updateStartInput(performance.now());
 }
-const motor = engineAudio($("engine-sound"));
+const motor = engineAudio($("engine-sound"), document.body.dataset.engineAudio);
 const soundtrack = $("soundtrack");
 let trackIndex = 0;
 
@@ -125,14 +125,25 @@ function message(error) {
 
 async function loadGame() {
   const base = "/static/local-game/";
-  const [T, courseResponse, engineResponse] = await Promise.all([
+  const vehicleFile = document.body.dataset.vehicleFile;
+  const [T, courseResponse, engineResponse, vehicle] = await Promise.all([
     import(base + "three.module.min.js"),
     fetch(base + document.body.dataset.courseFile),
     fetch(base + "engine.wasm"),
+    vehicleFile ? fetch(base + vehicleFile).then(response => {
+      if (!response.ok) throw Error("Could not load the room vehicle.");
+      return response.json();
+    }) : null,
   ]);
   if (!courseResponse.ok || !engineResponse.ok)
     throw Error("Prepare the game assets on the host first.");
   const course = await courseResponse.json();
+  if (vehicle) {
+    const {models, textures, ...settings} = vehicle;
+    Object.assign(course.models, models);
+    Object.assign(course.textures, textures);
+    Object.assign(course, settings);
+  }
   const textures = new Map();
   const loader = new T.TextureLoader();
   async function loadTexture(file) {
@@ -1195,6 +1206,7 @@ function connect() {
     const data = {
       roomCode,
       course: document.body.dataset.course,
+      vehicle: document.body.dataset.vehicle ?? "Buggy",
       browser: true,
       telezorp: true, danceFever: true, startLights: true,
       body: Number($("body").value),
@@ -1451,10 +1463,10 @@ function connect() {
   });
 }
 if (host) $("boosts").onchange = () => { $("oil").disabled = !$("boosts").checked; };
-if (host)
-  $("course").onchange = (event) => {
+for (const field of host ? [$("course"), $("vehicle")].filter(Boolean) : [])
+  field.onchange = (event) => {
     const url = new URL(location.href);
-    url.searchParams.set("course", event.target.value);
+    url.searchParams.set(field.id, event.target.value);
     location.assign(url);
   };
 function activateItem() {

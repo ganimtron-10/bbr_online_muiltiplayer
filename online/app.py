@@ -25,6 +25,8 @@ catalog = Path(app.static_folder) / "local-game/courses.json"
 courses = json.loads(catalog.read_text()) if catalog.is_file() else {
     "BeachA": {"name": "Paradise Beach", "length": 2258.95109323772, "file": "beach.json"}
 }
+vehicle_catalog = catalog.with_name("vehicles.json")
+vehicles = json.loads(vehicle_catalog.read_text()) if vehicle_catalog.is_file() else {}
 app.jinja_env.globals["courses"] = courses
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", secrets.token_hex(16))
 app.jinja_env.globals["ice_servers"] = json.loads(os.environ.get(
@@ -56,6 +58,7 @@ class Room:
     host_paint: int | None = None
     host_decal: str = "None"
     browser: bool = False
+    vehicle: str = "Buggy"
     course: str = "BeachA"
     racing: bool = False
     boosts: bool = True
@@ -86,9 +89,9 @@ def synchronized(handler):
     return wrapped
 
 
-def body_choice(data, course):
+def body_choice(data, course, vehicle="Buggy"):
     choice = data.get("body", 1)
-    if type(choice) is int and 1 <= choice <= courses[course].get("bodyCount", 1):
+    if type(choice) is int and 1 <= choice <= vehicles.get(vehicle, courses[course]).get("bodyCount", 1):
         return choice
     return 1
 
@@ -125,6 +128,7 @@ def public_room(room: Room) -> dict[str, object]:
         "code": room.code,
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
+        "vehicle": room.vehicle,
         "engineStage": room.engine_stage,
         "handlingStage": room.handling_stage,
         "hostBody": room.host_body,
@@ -220,6 +224,7 @@ def play(room: str):
 def game_asset(asset):
     folder = Path(app.static_folder) / "local-game"
     types = {entry["file"]: "application/json" for entry in courses.values()}
+    types.update({entry["file"]: "application/json" for entry in vehicles.values()})
     if asset.startswith("driver-") and asset.endswith(".json") and (folder / (asset + ".gz")).is_file():
         types[asset] = "application/json"
     geometry = re.fullmatch(r"models-[0-9a-f]{32}\.json", asset)
@@ -254,7 +259,10 @@ def new_browser_race():
     course = request.args.get("course", "BeachA")
     if course not in courses:
         abort(404)
-    return redirect(url_for("browser_race", room=make_room_code(), host=1, course=course))
+    vehicle = request.args.get("vehicle", "Buggy")
+    if vehicle != "Buggy" and vehicle not in vehicles:
+        abort(404)
+    return redirect(url_for("browser_race", room=make_room_code(), host=1, course=course, vehicle=vehicle))
 
 
 @app.get("/circuit/room/<room>")
@@ -264,7 +272,10 @@ def browser_race(room):
     course = active.course if active else request.args.get("course", "BeachA")
     if course not in courses:
         abort(404)
-    return render_template("circuit.html", room=room.upper(), course=course, engine_stage=active.engine_stage if active else 0,
+    vehicle = active.vehicle if active else request.args.get("vehicle", "Buggy")
+    if vehicle != "Buggy" and vehicle not in vehicles:
+        abort(404)
+    return render_template("circuit.html", vehicles=vehicles, vehicle=vehicle, setup=vehicles.get(vehicle, courses[course]), room=room.upper(), course=course, engine_stage=active.engine_stage if active else 0,
                            handling_stage=active.handling_stage if active else 0, host=request.args.get("host") == "1",
                            max_guests=MAX_REMOTE_PLAYERS)
 
@@ -297,19 +308,25 @@ def host_join(data):
     if not isinstance(course, str) or course not in courses:
         emit("error:message", "Select an available course.")
         return
+    vehicle = data.get("vehicle", "Buggy")
+    if not isinstance(vehicle, str) or (vehicle != "Buggy" and vehicle not in vehicles):
+        emit("error:message", "Select an available vehicle.")
+        return
+    setup = vehicles.get(vehicle, courses[course])
     stage = data.get("engineStage", 0)
-    if type(stage) is not int or not 0 <= stage < (len(courses[course].get("engines", [])) or 1):
+    if type(stage) is not int or not 0 <= stage < (len(setup.get("engines", [])) or 1):
         emit("error:message", "Select an available engine stage.")
         return
     handling = data.get("handlingStage", 0)
-    if type(handling) is not int or not 0 <= handling < (len(courses[course].get("handlingStages", [])) or 1):
+    if type(handling) is not int or not 0 <= handling < (len(setup.get("handlingStages", [])) or 1):
         emit("error:message", "Select an available handling stage.")
         return
     room = room_state(code)
+    room.vehicle = vehicle
     room.course = course
     room.engine_stage = stage
     room.handling_stage = handling
-    room.host_body = body_choice(data, course)
+    room.host_body = body_choice(data, course, vehicle)
     room.host_paint = paint_choice(data, course)
     room.host_decal = decal_choice(data, course)
     room.host_driver = driver_choice(data, course)
@@ -350,6 +367,9 @@ def player_join(data):
     if room.browser and data.get("course", "BeachA") != room.course:
         emit("join:rejected", "The room course has changed. Reload to join.")
         return
+    if room.browser and data.get("vehicle", "Buggy") != room.vehicle:
+        emit("join:rejected", "Room vehicle changed. Reload to join.")
+        return
     if room.racing or room.browser != (data.get("browser") is True):
         emit("join:rejected", "Race in progress or incompatible client.")
         return
@@ -366,7 +386,7 @@ def player_join(data):
         id=sid,
         name=str(data.get("name") or f"Player {slot}")[:24],
         slot=slot,
-        body=body_choice(data, room.course),
+        body=body_choice(data, room.course, room.vehicle),
         paint=paint_choice(data, room.course),
         decal=decal_choice(data, room.course),
         driver=driver_choice(data, room.course),
@@ -394,9 +414,10 @@ def start_race():
         room.finished.clear()
         room.collected.clear()
         room.slicks.clear()
-        engines = courses[room.course].get("engines")
+        setup = vehicles.get(room.vehicle, courses[room.course])
+        engines = setup.get("engines")
         tune = engines[room.engine_stage] if engines else None
-        handling_stages = courses[room.course].get("handlingStages")
+        handling_stages = setup.get("handlingStages")
         handling = handling_stages[room.handling_stage] if handling_stages else None
         speed_budget = max(45, tune["maxSpeedMph"] * 0.44704 + 3) if tune else 45
         for sid in (room.host_id, *room.players):

@@ -1,4 +1,4 @@
-export function engineAudio(button) {
+export function engineAudio(button, prefix = "v6") {
   let active, voice, clips;
 
   function stop() {
@@ -81,7 +81,7 @@ export function engineAudio(button) {
       await session.context.resume();
       const names = ["idle", "onlow", "onmid", "onhigh", "offlow", "offmid", "offhigh"];
       const buffers = await Promise.all(names.map(async name =>
-        [name, await loadClip(session, "v6_" + name + ".ogg")]
+        [name, await loadClip(session, prefix + "_" + name + ".ogg")]
       ));
       if (active !== session) return;
       clips = Object.fromEntries(buffers);

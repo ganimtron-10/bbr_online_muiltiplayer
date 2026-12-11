@@ -268,6 +268,26 @@ class LobbyTests(unittest.TestCase):
             self.assertTrue(any(e["name"] == "race:zorp-missed" for e in host.get_received()))
             self.assertEqual(server.clients[room.host_id]["distance"], 0)
 
+    def test_room_vehicle_selects_guest_assets_and_race_tuning(self):
+        rally = {"name": "Rally Pro", "file": "vehicle-Rally.json", "bodyCount": 4,
+                 "engines": [{"horsepower": 260, "maxSpeedMph": 93}],
+                 "handlingStages": [{"steeringFactor": 1.2, "tractionFactor": 1.4}]}
+        with patch.dict(server.vehicles, {"Rally": rally}):
+            host = self.host("RALLY", browser=True, vehicle="Rally", body=4)
+            room = server.rooms["RALLY"]
+            self.assertEqual(server.public_room(room)["vehicle"], "Rally")
+            self.assertEqual(room.host_body, 4)
+            page = self.http.get("/circuit/room/RALLY?vehicle=Buggy")
+            self.assertIn(b'data-vehicle-file="vehicle-Rally.json"', page.data)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "RALLY", "browser": True})
+            self.assertIn("join:rejected", [e["name"] for e in guest.get_received()])
+            guest.emit("player:join", {"roomCode": "RALLY", "browser": True, "vehicle": "Rally"})
+            host.emit("race:start")
+            go = next(e["args"][0] for e in guest.get_received() if e["name"] == "race:go")
+            self.assertEqual(go["engine"], rally["engines"][0])
+            self.assertEqual(go["handling"], rally["handlingStages"][0])
+
     def test_start_lights_use_one_room_clock_and_support_older_clients(self):
         settings = {"startLights": {"go": 5}}
         with patch.dict(server.courses["BeachA"], settings):
