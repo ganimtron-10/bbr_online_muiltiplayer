@@ -5,7 +5,13 @@ import { engineAudio } from "./engine-audio.js";
 const $ = (id) => document.getElementById(id);
 const host = document.body.dataset.host === "1";
 const roomCode = document.body.dataset.room;
-const keys = new Set();
+const controls = new Map(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].map(key => [key, new Set()]));
+function pressed(key) {
+  return controls.get(key).size > 0;
+}
+function releaseControls() {
+  for (const sources of controls.values()) sources.clear();
+}
 const motor = engineAudio($("engine-sound"));
 const soundtrack = $("soundtrack");
 let trackIndex = 0;
@@ -698,7 +704,7 @@ async function loadGame() {
 }
 
 function steerInput() {
-  return Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  return Number(pressed("ArrowLeft")) - Number(pressed("ArrowRight"));
 }
 
 function drive(dt) {
@@ -715,8 +721,8 @@ function drive(dt) {
   const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
   let acceleration = 0;
   if (boosting) acceleration = driveAcceleration * game.boost.Power;
-  else if (!airborne) acceleration = keys.has("ArrowUp") ? driveAcceleration : -1.8;
-  const braking = !airborne && keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
+  else if (!airborne) acceleration = pressed("ArrowUp") ? driveAcceleration : -1.8;
+  const braking = !airborne && pressed("ArrowDown") ? config.brakeForce / config.mass : 0;
   speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
@@ -776,7 +782,7 @@ function tick(now) {
       accumulator -= 1 / 60;
     }
     if (now - lastSend >= 100) {
-      motor.update(speed, game.engineRevs(), keys.has("ArrowUp") || now < boostUntil);
+      motor.update(speed, game.engineRevs(), pressed("ArrowUp") || now < boostUntil);
       const position = [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
@@ -849,7 +855,7 @@ function stop() {
   $("music").hidden = true;
   racing = false;
   cancelAnimationFrame(frame);
-  keys.clear();
+  releaseControls();
   $("touch").hidden = true;
 }
 function updateRoom(room) {
@@ -1103,7 +1109,10 @@ $("ghost").onclick = () => {
 $("boost").onclick = activateItem;
 addEventListener("keydown", (e) => {
   if (!e.repeat && e.code === "KeyQ") $("ghost").click();
-  if (!e.repeat && e.code === "KeyE") activateItem();
+  if (racing && ["KeyE", "KeyZ", "Space"].includes(e.code)) {
+    e.preventDefault();
+    if (!e.repeat) activateItem();
+  }
 });
 $("join").onclick = connect;
 $("start").onclick = () => socket.emit("race:start");
@@ -1129,20 +1138,27 @@ const aliases = {
 for (const ev of ["keydown", "keyup"])
   addEventListener(ev, (e) => {
     const k = aliases[e.key.toLowerCase()] || e.key;
-    if (racing && k.startsWith("Arrow")) {
+    const sources = controls.get(k);
+    if (racing && sources) {
       e.preventDefault();
-      if (ev === "keydown") keys.add(k);
-      else keys.delete(k);
+      const source = e.code || e.key;
+      if (ev === "keydown") sources.add(source);
+      else sources.delete(source);
     }
   });
-for (const b of document.querySelectorAll("[data-key]")) {
-  b.onpointerdown = (e) => {
-    b.setPointerCapture(e.pointerId);
-    keys.add(b.dataset.key);
+for (const button of document.querySelectorAll("[data-key]")) {
+  const sources = controls.get(button.dataset.key);
+  button.onpointerdown = (event) => {
+    if (!racing) return;
+    button.setPointerCapture(event.pointerId);
+    sources.add(event.pointerId);
   };
-  b.onlostpointercapture = () => keys.delete(b.dataset.key);
+  button.onlostpointercapture = (event) => sources.delete(event.pointerId);
 }
-addEventListener("blur", () => keys.clear());
+addEventListener("blur", releaseControls);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) releaseControls();
+});
 loadGame()
   .then((g) => {
     game = g;
