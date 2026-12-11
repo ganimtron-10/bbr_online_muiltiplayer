@@ -53,6 +53,28 @@ class LobbyTests(unittest.TestCase):
         host.emit("race:start")
         self.assertIn(b"race is underway", self.http.get("/join?code=busy").data)
 
+    def test_room_engine_is_shared_and_sets_movement_budget(self):
+        starter = {"maxSpeedMph": 92, "horsepower": 300, "redline": 6000, "idleRpm": 1000}
+        upgraded = {**starter, "maxSpeedMph": 132, "horsepower": 600, "redline": 9500}
+        with patch.dict(server.courses["BeachA"], {"engines": [starter, upgraded]}):
+            for invalid in (-1, 2, "1", True):
+                self.host("BADTUNE", browser=True, engineStage=invalid)
+                self.assertNotIn("BADTUNE", server.rooms)
+            host = self.host("TUNED", browser=True, engineStage=1)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "TUNED", "browser": True, "engineStage": 0})
+            self.assertIn(b"600 hp", self.http.get("/circuit/room/TUNED").data)
+            room = server.rooms["TUNED"]
+            for _ in range(2):
+                host.emit("race:start")
+                for peer in (host, guest):
+                    go = next(e for e in peer.get_received() if e["name"] == "race:go")
+                    self.assertEqual(go["args"][0]["engine"], upgraded)
+                for sid in (room.host_id, *room.players):
+                    driver = server.clients[sid]
+                    self.assertGreater(server.movement_budget(driver, driver["lastPosition"] + 1), 60)
+                room.racing = False
+
     def test_room_shares_buggy_bodies_and_drivers(self):
         with patch.dict(server.courses["BeachA"], {"bodyCount": 4, "drivers": {"Rad": "Rez", "Hula": "Leilani"}}):
             host = self.host("GARAGE", browser=True, body=3, driver="Hula")

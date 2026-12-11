@@ -695,6 +695,13 @@ def prepare(apk, out):
         for entry in document(assets.read("VuDBAsset/DecalDB")) if entry["Name"] != "None"
     }
     skin = document(assets.read("VuDBAsset/CarSkinDB"))["Buggy"]
+    buggy_stages = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Stages"]
+    car_ratings = assets.read("VuSpreadsheetAsset/Cars")
+    engines = [
+        {"idleRpm": stage["Engine"]["Min RPM"], "redline": stage["Engine"]["Max RPM"],
+         **car_engine_ratings(car_ratings, "Buggy", index)}
+        for index, stage in enumerate(buggy_stages)
+    ]
     courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
@@ -707,6 +714,7 @@ def prepare(apk, out):
         courses[course]["decals"] = list(decals)
         courses[course]["defaultDecal"] = skin["Decal"]
         courses[course]["paints"] = paints
+        courses[course]["engines"] = engines
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
     write_course_bundles(out, courses, bundles, mesh_cache)

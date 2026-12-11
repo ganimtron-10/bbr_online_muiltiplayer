@@ -678,14 +678,22 @@ async function loadGame() {
   addEventListener("resize", resize);
   resize();
   mem.setUint32(512 + 0x128, 896, true);
-  mem.setFloat32(900, course.handling.maxSpeedMph ?? 82, true);
-  bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
-  const maxSpeed = bits.getFloat32(0, true);
-  const { gears, redline, idleRpm, headroomRpm, horsepower } = course.handling;
-  if (!engine.tireAcceleration || !course.handling.longFriction || !engine.steeringYawRate || !course.handling.steering || !horsepower)
+  const { gears, headroomRpm } = course.handling;
+  if (!engine.tireAcceleration || !course.handling.longFriction || !engine.steeringYawRate || !course.handling.steering || !course.handling.horsepower)
     throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
   const transmissionState = 48, ratios = 64;
-  const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
+  let maxSpeed, peakTorque, idleRpm, redline;
+  function configureEngine(tune) {
+    mem.setFloat32(900, tune.maxSpeedMph, true);
+    bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
+    maxSpeed = bits.getFloat32(0, true);
+    idleRpm = tune.idleRpm;
+    redline = tune.redline;
+    peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, tune.horsepower);
+    mem.setUint32(transmissionState, 0, true);
+    mem.setFloat32(transmissionState + 4, idleRpm, true);
+  }
+  configureEngine(course.handling);
   function selectKart(color, stage, driverId = "Rad", decal = "None") {
     if (local.userData.stage === stage && local.userData.color === color && local.userData.driverId === driverId && local.userData.decal === decal) return;
     removeKart(local);
@@ -708,11 +716,8 @@ async function loadGame() {
       model.userData.ghost = active;
       for (const part of model.children) ghostMaterial(part.material, active);
     },
-    maxSpeed,
-    resetGear() {
-      mem.setUint32(transmissionState, 0, true);
-      mem.setFloat32(transmissionState + 4, idleRpm, true);
-    },
+    get maxSpeed() { return maxSpeed; },
+    configureEngine,
     steeringYawRate(speed, side, airborne, oilSeconds) {
       const tune = course.handling.steering;
       const oily = !airborne && oilSeconds > 0;
@@ -1002,6 +1007,7 @@ function connect() {
     };
     if (host)
       Object.assign(data, {
+        engineStage: Number($("engine-stage")?.value ?? 0),
         boosts: $("boosts").checked,
         oil: $("oil").checked,
         remoteLimit: Number($("seats").value),
@@ -1049,7 +1055,7 @@ function connect() {
     laps = data.laps;
     distance = 0;
     speed = 0;
-    game.resetGear();
+    game.configureEngine(data.engine ?? game.handling);
     normalAccel = 9.81;
     direction = travel = verticalSpeed = 0;
     airborne = false;
@@ -1171,7 +1177,8 @@ function connect() {
     if (r) {
       const now = performance.now();
       const seconds = (now - r.reportedAt) / 1000;
-      r.reportedSpeed = r.reportedAt && seconds > 0 ? Math.max(0, Math.min(60, (d - r.targetD) / seconds)) : 0;
+      const topSpeed = game.maxSpeed + game.boost.Speed * 0.44704;
+      r.reportedSpeed = r.reportedAt && seconds > 0 ? Math.max(0, Math.min(topSpeed, (d - r.targetD) / seconds)) : 0;
       r.reportedAt = now;
       r.targetD = d;
       r.targetL = l;
