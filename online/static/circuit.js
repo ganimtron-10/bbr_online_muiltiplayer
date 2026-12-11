@@ -1232,14 +1232,31 @@ addEventListener("blur", releaseControls);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) releaseControls();
 });
+const garageFields = ["driver", "body", "paint", "decal"].map($).filter(Boolean);
+function previewGarage() {
+  if (game) game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value, $("decal")?.value);
+}
+for (const field of garageFields) {
+  const key = "bbr.garage." + field.id;
+  try {
+    const value = localStorage.getItem(key);
+    if (Array.from(field.options).some(option => option.value === value)) field.value = value;
+  } catch {
+    // Garage choices still work when the browser blocks local storage.
+  }
+  field.onchange = () => {
+    try {
+      localStorage.setItem(key, field.value);
+    } catch {
+      // A full or read-only store must not interrupt the preview.
+    }
+    previewGarage();
+  };
+}
 loadGame()
   .then((g) => {
     game = g;
-    $("body").onchange = () => game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value, $("decal")?.value);
-    if ($("decal")) $("decal").onchange = $("body").onchange;
-    if ($("paint")) $("paint").onchange = $("body").onchange;
-    if ($("driver")) $("driver").onchange = $("body").onchange;
-    $("body").onchange();
+    previewGarage();
     $("join").disabled = false;
     $("hud").textContent = "Ready";
     status("Circuit ready.");
