@@ -440,26 +440,45 @@ async function loadGame() {
     }
     for (const wheels of group.userData.wheels) wheels.instanceMatrix.needsUpdate = true;
   }
-  function kart(color, stage = 1, driverId = "Rad") {
+  const decalLoads = new Map();
+  const decalTint = new T.Color(course.decalColor ?? 0xffffff);
+  function applyDecal(group, body, file) {
+    if (!decalLoads.has(file)) {
+      decalLoads.set(file, loadTexture(file).catch(error => {
+        decalLoads.delete(file);
+        throw error;
+      }));
+    }
+    decalLoads.get(file).then(() => {
+      if (!group.parent) return;
+      body.map = textures.get(file);
+      body.onBeforeCompile = shader => {
+        shader.uniforms.decalTint = { value: decalTint };
+        shader.fragmentShader = "uniform vec3 decalTint;\n" + shader.fragmentShader.replace(
+          "#include <map_fragment>",
+          "vec4 decal = texture2D(map, vMapUv); diffuseColor.rgb = mix(diffuseColor.rgb, decal.rgb * decalTint, decal.a);"
+        );
+      };
+      body.needsUpdate = true;
+      if (!racing) draw(1);
+    }).catch(() => {
+      if (group.parent && !racing) status("Decal could not load.");
+    });
+  }
+  function kart(color, stage = 1, driverId = "Rad", decal = "None") {
     const group = new T.Group();
     group.userData.stage = stage;
     group.userData.driverId = driverId;
     group.userData.color = color;
+    group.userData.decal = decal;
     const body = course.bodies?.[stage - 1] ?? course.body;
     for (const { geo, name } of parts(body)) {
-      group.add(
-        new T.Mesh(
-          geo,
-          material(
-            name.includes("window")
-              ? 0x365266
-              : name.includes("body")
-                ? color
-                : 0xa79582,
-            name,
-          ),
-        ),
-      );
+      const tint = name.includes("window") ? 0x365266 : name.includes("body") ? color : 0xa79582;
+      const bodyMaterial = material(tint, name);
+      group.add(new T.Mesh(geo, bodyMaterial));
+      if (name === "car/body" && course.decals?.[decal]) {
+        applyDecal(group, bodyMaterial, course.decals[decal]);
+      }
     }
     function seatDriver(model) {
       for (const { geo, name } of parts(model)) {
@@ -641,10 +660,10 @@ async function loadGame() {
     throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
   const transmissionState = 48, ratios = 64;
   const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
-  function selectKart(color, stage, driverId = "Rad") {
-    if (local.userData.stage === stage && local.userData.color === color && local.userData.driverId === driverId) return;
+  function selectKart(color, stage, driverId = "Rad", decal = "None") {
+    if (local.userData.stage === stage && local.userData.color === color && local.userData.driverId === driverId && local.userData.decal === decal) return;
     removeKart(local);
-    local = kart(color, stage, driverId);
+    local = kart(color, stage, driverId, decal);
     if (!racing) draw(1);
   }
   const stiffness = 4 * course.handling.spring / course.handling.mass;
@@ -867,7 +886,7 @@ function selectedPaint() {
 }
 function updateRoom(room) {
   const drivers = [
-    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1, paint: room.hostPaint, driver: room.hostDriver },
+    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1, paint: room.hostPaint, decal: room.hostDecal, driver: room.hostDriver },
     ...room.players,
   ];
   for (const [id, r] of remotes)
@@ -883,14 +902,14 @@ function updateRoom(room) {
       slot = p.slot;
       selectedDriver = p.driver;
       if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
-      game.selectKart(p.paint ?? colors[slot - 1], p.body ?? 1, p.driver);
+      game.selectKart(p.paint ?? colors[slot - 1], p.body ?? 1, p.driver, p.decal);
       continue;
     }
     if (!remotes.has(p.id))
       remotes.set(p.id, {
         contact: {},
         lift: 0, targetLift: 0,
-        model: game.kart(p.paint ?? colors[p.slot - 1], p.body ?? 1, p.driver),
+        model: game.kart(p.paint ?? colors[p.slot - 1], p.body ?? 1, p.driver, p.decal),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
         targetD: 0, reportedAt: 0, reportedSpeed: 0,
@@ -934,6 +953,7 @@ function connect() {
       telezorp: true,
       body: Number($("body").value),
       paint: selectedPaint(),
+      decal: $("decal")?.value,
       driver: $("driver")?.value ?? "Rad",
       name: $("name").value.trim(),
     };
@@ -1215,7 +1235,8 @@ document.addEventListener("visibilitychange", () => {
 loadGame()
   .then((g) => {
     game = g;
-    $("body").onchange = () => game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value);
+    $("body").onchange = () => game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value, $("decal")?.value);
+    if ($("decal")) $("decal").onchange = $("body").onchange;
     if ($("paint")) $("paint").onchange = $("body").onchange;
     if ($("driver")) $("driver").onchange = $("body").onchange;
     $("body").onchange();

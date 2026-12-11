@@ -70,12 +70,15 @@ class LobbyTests(unittest.TestCase):
             self.assertEqual(server.rooms["FALLBACK"].host_driver, "Rad")
 
     def test_room_keeps_selected_paint_including_black(self):
-        with patch.dict(server.courses["BeachA"], {"paints": {"Black": 0, "BrightRed": 0xba1a00}}):
-            host = self.host("PAINT", browser=True, paint=0)
+        with patch.dict(server.courses["BeachA"], {"paints": {"Black": 0, "BrightRed": 0xba1a00}, "decals": ["Flames", "Checker"]}):
+            host = self.host("PAINT", browser=True, paint=0, decal="Flames")
             guest = self.connect()
-            guest.emit("player:join", {"roomCode": "PAINT", "browser": True, "paint": 0xba1a00})
+            guest.emit("player:join", {"roomCode": "PAINT", "browser": True, "paint": 0xba1a00, "decal": "Checker"})
             host.emit("race:start")
             snapshot = server.public_room(server.rooms["PAINT"])
+            self.assertEqual(snapshot["hostDecal"], "Flames")
+            self.assertEqual(snapshot["players"][0]["decal"], "Checker")
+            self.assertEqual(server.decal_choice({"decal": "missing"}, "BeachA"), "None")
             self.assertEqual(snapshot["hostPaint"], 0)
             self.assertEqual(snapshot["players"][0]["paint"], 0xba1a00)
             for invalid in (None, False, -1, 0xffffff, [0]):

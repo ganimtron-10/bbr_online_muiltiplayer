@@ -288,20 +288,22 @@ def pickup_locations(assets, course, route):
     return sorted(markers)
 
 
-def write_texture(assets, asset, out, limit=256):
+def write_texture(assets, asset, out, limit=256, decal=False):
     key = "VuTextureAsset/" + asset
     if key not in assets.files:
         return None
     texture = assets.read(key)
-    if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
+    format_id = 0x83F3 if decal else 0x8D64
+    if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != format_id:
         return None
     width, height = struct.unpack_from("<II", texture, 46)
-    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+    size = ((width + 3) // 4) * ((height + 3) // 4) * (16 if decal else 8)
     if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
         return None
-    rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
+    decode = texture2ddecoder.decode_bc3 if decal else texture2ddecoder.decode_etc1
+    rgba = decode(texture[70 : 70 + size], width, height)
     image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
-        "RGB"
+        "RGBA" if decal else "RGB"
     )
     image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
     encoded = io.BytesIO()
@@ -687,6 +689,11 @@ def prepare(apk, out):
         entry["Name"]: int.from_bytes(bytes(entry["Color"][channel] for channel in "RGB"), "big")
         for entry in document(assets.read("VuDBAsset/ColorDB"))
     }
+    decals = {
+        entry["Name"]: write_texture(assets, entry["Texture"], out, decal=True)
+        for entry in document(assets.read("VuDBAsset/DecalDB")) if entry["Name"] != "None"
+    }
+    skin = document(assets.read("VuDBAsset/CarSkinDB"))["Buggy"]
     courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
@@ -694,6 +701,10 @@ def prepare(apk, out):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
         bundles[course]["abilitySounds"] = {key: name + ".ogg" for key, name in ability_sounds.items()}
         bundles[course]["lineMap"] = line_map
+        bundles[course]["decals"] = decals
+        bundles[course]["decalColor"] = paints[skin["DecalColor"]]
+        courses[course]["decals"] = list(decals)
+        courses[course]["defaultDecal"] = skin["Decal"]
         courses[course]["paints"] = paints
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
