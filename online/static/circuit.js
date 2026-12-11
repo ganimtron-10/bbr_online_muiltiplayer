@@ -32,7 +32,7 @@ function releaseControls() {
   gamepad.clear();
   updateStartInput(performance.now());
 }
-const motor = engineAudio($("engine-sound"), document.body.dataset.engineAudio);
+const motor = engineAudio($("engine-sound"), document.body.dataset.engineAudio, JSON.parse(document.body.dataset.engineClips || "{}"));
 const soundtrack = $("soundtrack");
 let trackIndex = 0;
 
@@ -498,39 +498,49 @@ async function loadGame() {
   }
   const motion = course.wheelMotion ?? {radius: 0.5, steerDegrees: 30, blurDegreesPerSecond: Infinity};
   const maxSteer = T.MathUtils.degToRad(motion.steerDegrees);
-  const blurSpeed = T.MathUtils.degToRad(motion.blurDegreesPerSecond) * motion.radius;
   const corners = Object.entries(anchors).map(([name, [x, y, z]]) => ({
     x, y, z, front: name.startsWith("Front"), mirrored: x < 0,
   }));
   const wheelMatrix = new T.Matrix4();
   const wheelRotation = new T.Euler(0, 0, 0, "ZYX");
-  let blurRequested = false;
+  const axles = course.rearWheel ? [
+    {model: course.wheel, motion, corners: corners.filter(corner => corner.front)},
+    {model: course.rearWheel, motion: course.rearWheelMotion, corners: corners.filter(corner => !corner.front)},
+  ] : [{model: course.wheel, motion, corners}];
+  for (const axle of axles) {
+    axle.blurSpeed = T.MathUtils.degToRad(axle.motion.blurDegreesPerSecond) * axle.motion.radius;
+  }
+  const requestedBlur = new Set();
   function animateWheels(group, along, steer, velocity) {
-    const blur = velocity >= blurSpeed && motion.blurTexture;
-    if (blur && !blurRequested) {
-      blurRequested = true;
-      // The sharp wheel texture remains available if the optional blur skin fails.
-      loadTexture(motion.blurTexture).catch(() => {});
+    const changed = Math.abs(group.userData.wheelDistance - along) >= 1e-7 || group.userData.wheelSteer !== steer;
+    for (const {axle, meshes} of group.userData.wheels) {
+      const file = velocity >= axle.blurSpeed && axle.motion.blurTexture;
+      if (file && !requestedBlur.has(file)) {
+        requestedBlur.add(file);
+        loadTexture(file).catch(() => {});
+      }
+      const blur = file && textures.get(file);
+      for (const wheels of meshes) {
+        const map = blur || wheels.userData.sharpMap;
+        if (wheels.material.map !== map) sceneChanged = true;
+        wheels.material.map = map;
+      }
+      if (!changed) continue;
+      const spin = -along / axle.motion.radius;
+      for (let i = 0; i < axle.corners.length; i++) {
+        const {x, y, z, front, mirrored} = axle.corners[i];
+        wheelRotation.x = mirrored ? -spin : spin;
+        wheelRotation.z = (mirrored ? Math.PI : 0) + (front ? steer * maxSteer : 0);
+        wheelMatrix.makeRotationFromEuler(wheelRotation).setPosition(x, y, z);
+        for (const wheels of meshes) wheels.setMatrixAt(i, wheelMatrix);
+      }
+      for (const wheels of meshes) wheels.instanceMatrix.needsUpdate = true;
     }
-    const blurMap = blur && textures.get(motion.blurTexture);
-    for (const wheels of group.userData.wheels) {
-      const map = blurMap || wheels.userData.sharpMap;
-      if (wheels.material.map !== map) sceneChanged = true;
-      wheels.material.map = map;
+    if (changed) {
+      sceneChanged = true;
+      group.userData.wheelDistance = along;
+      group.userData.wheelSteer = steer;
     }
-    if (Math.abs(group.userData.wheelDistance - along) < 1e-7 && group.userData.wheelSteer === steer) return;
-    sceneChanged = true;
-    group.userData.wheelDistance = along;
-    group.userData.wheelSteer = steer;
-    const spin = -along / motion.radius;
-    for (let i = 0; i < corners.length; i++) {
-      const {x, y, z, front, mirrored} = corners[i];
-      wheelRotation.x = mirrored ? -spin : spin;
-      wheelRotation.z = (mirrored ? Math.PI : 0) + (front ? steer * maxSteer : 0);
-      wheelMatrix.makeRotationFromEuler(wheelRotation).setPosition(x, y, z);
-      for (const wheels of group.userData.wheels) wheels.setMatrixAt(i, wheelMatrix);
-    }
-    for (const wheels of group.userData.wheels) wheels.instanceMatrix.needsUpdate = true;
   }
   const decalLoads = new Map();
   const decalTint = new T.Color(course.decalColor ?? 0xffffff);
@@ -606,14 +616,16 @@ async function loadGame() {
         status("Driver could not load. Showing Rez.");
       });
     }
-    group.userData.wheels = [];
-    for (const { geo, name } of parts(course.wheel)) {
-      const wheels = new T.InstancedMesh(geo, material(0x333637, name), corners.length);
-      wheels.instanceMatrix.setUsage(T.DynamicDrawUsage);
-      wheels.userData.sharpMap = wheels.material.map;
-      group.userData.wheels.push(wheels);
-      group.add(wheels);
-    }
+    group.userData.wheels = axles.map(axle => {
+      const meshes = parts(axle.model).map(({ geo, name }) => {
+        const wheels = new T.InstancedMesh(geo, material(0x333637, name), axle.corners.length);
+        wheels.instanceMatrix.setUsage(T.DynamicDrawUsage);
+        wheels.userData.sharpMap = wheels.material.map;
+        group.add(wheels);
+        return wheels;
+      });
+      return {axle, meshes};
+    });
     animateWheels(group, 0, 0, 0);
     scene.add(group);
     return group;

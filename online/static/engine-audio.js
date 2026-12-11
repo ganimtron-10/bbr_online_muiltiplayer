@@ -1,4 +1,4 @@
-export function engineAudio(button, prefix = "v6") {
+export function engineAudio(button, prefix = "v6", recordings = {}) {
   let active, voice, clips;
 
   function stop() {
@@ -47,7 +47,8 @@ export function engineAudio(button, prefix = "v6") {
   function update(speed, revs, throttle) {
     if (!clips) return;
     const band = revs < 0.4 ? "low" : revs < 0.75 ? "mid" : "high";
-    const name = speed < 0.8 ? "idle" : (throttle ? "on" : "off") + band;
+    const bandName = speed < 0.8 ? "idle" : (throttle ? "on" : "off") + band;
+    const name = recordings[bandName] ?? prefix + "_" + bandName;
     const context = active.context;
     const now = context.currentTime;
     if (voice?.name !== name) {
@@ -67,7 +68,7 @@ export function engineAudio(button, prefix = "v6") {
       source.start();
       voice = { name, gain, source };
     }
-    const rate = name === "idle" ? 1 : 0.85 + revs * 0.35;
+    const rate = bandName === "idle" ? 1 : 0.85 + revs * 0.35;
     voice.source.playbackRate.setTargetAtTime(rate, now, 0.07);
   }
 
@@ -80,8 +81,9 @@ export function engineAudio(button, prefix = "v6") {
     try {
       await session.context.resume();
       const names = ["idle", "onlow", "onmid", "onhigh", "offlow", "offmid", "offhigh"];
-      const buffers = await Promise.all(names.map(async name =>
-        [name, await loadClip(session, prefix + "_" + name + ".ogg")]
+      const files = new Set(names.map(name => recordings[name] ?? prefix + "_" + name));
+      const buffers = await Promise.all(Array.from(files, async name =>
+        [name, await loadClip(session, name + ".ogg")]
       ));
       if (active !== session) return;
       clips = Object.fromEntries(buffers);

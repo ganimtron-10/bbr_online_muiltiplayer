@@ -19,7 +19,7 @@ import texture2ddecoder
 
 from compile_engine import compile_apk
 from road_surface import RoadSurface
-from engine_audio import extract_race_audio
+from engine_audio import engine_clips, extract_race_audio
 
 APK_HASH = "0777b6e2961f21ef286a13a475ad1744caee7b48f2ddb9574ed0dce1d1ea8541"
 THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
@@ -198,19 +198,19 @@ def vector(props, name, default):
 def wheel_anchors(assets, suspension):
     bones = [corner["WheelBone"] for corner in suspension["Corners"]]
     model = assets.read("VuAnimatedModelAsset/" + suspension["Model Asset"])
-    names = ["root", *bones]
-    table = struct.pack("<I", len(names)) + b"".join(
-        struct.pack("<32s", name.encode()) for name in names
-    )
-    parents = model.index(table) + len(table)
-    if struct.unpack_from("<5i", model, parents) != (-1, 0, 0, 0, 0):
-        raise ValueError("Unexpected buggy suspension bone hierarchy")
-    # Each bind transform has a translation, packed quaternion and scale.
-    transforms = parents + 4 * len(names)
-    return {
-        name: struct.unpack_from("<3f", model, transforms + (i + 1) * 32)
-        for i, name in enumerate(bones)
-    }
+    table = model.index(b"root".ljust(32, b"\0"))
+    count = struct.unpack_from("<I", model, table - 4)[0]
+    names = [name.rstrip(b"\0").decode("ascii") for name in struct.unpack_from("<" + "32s" * count, model, table)]
+    parents = table + 32 * count
+    hierarchy = struct.unpack_from(f"<{count}i", model, parents)
+    transforms = parents + 4 * count
+    anchors = {}
+    for bone in bones:
+        index = names.index(bone)
+        if hierarchy[index] != 0:
+            raise ValueError(f"Wheel {bone} is not attached to the root")
+        anchors[bone] = struct.unpack_from("<3f", model, transforms + index * 32)
+    return anchors
 
 
 def pickup_locations(assets, course, route):
@@ -338,6 +338,16 @@ def write_textures(assets, models, out):
         if filename:
             textures[material.lower()] = filename
     return textures
+
+
+def camera_setup(camera, constants):
+    return {
+        "verticalFov": constants["Camera"]["VerticalFOV"],
+        "localOffset": vector(camera, "Target Local Offset", 0),
+        "worldHeight": camera["Target World Z Offset"],
+        "pitch": camera["Ideal Pitch"], "distance": camera["Ideal Distance"],
+        "lagDistance": camera["Lag Distance"],
+    }
 
 
 def vehicle_stages(assets, key):
@@ -695,7 +705,7 @@ def prepare(apk, out):
         )
     }
     ability_sounds["discoHit"] = "disco_hit_impact"
-    extract_race_audio(assets, sound_library, out, event, ability_sounds.values())
+    recordings = set(engine_clips(event).values()) | set(ability_sounds.values())
     texture = assets.read("VuTextureAsset/Pfx/OilSlick")
     width, height = struct.unpack_from("<II", texture, 46)
     if struct.unpack_from("<I", texture, 33)[0] != 0x83F3:
@@ -752,28 +762,43 @@ def prepare(apk, out):
     skin = document(assets.read("VuDBAsset/CarSkinDB"))["Buggy"]
     engines, handling_stages = vehicle_stages(assets, "Buggy")
     buggy = vehicle_setup(assets, out, "Buggy")
-    rally = vehicle_setup(assets, out, "Rally")
-    rally_models = {name: mesh(assets.read("VuStaticModelAsset/" + name), assets)
-                    for name in [*rally["bodies"], rally["wheel"]]}
-    rally["textures"] = write_textures(assets, rally_models, out)
-    rally["models"] = rally_models
-    rally_skin = document(assets.read("VuDBAsset/CarSkinDB"))["Rally"]
-    rally["decalColor"] = paints[rally_skin["DecalColor"]]
-    rally_car = document(assets.read("VuDBAsset/CarDB"))["Rally"]
-    audio_event = rally_car["Engine"]["Audio"]["Run"]
-    extract_race_audio(assets, sound_library, out, audio_event, [])
-    rally_file = "vehicle-Rally.json"
-    content = json.dumps(rally, separators=(",", ":"), allow_nan=False).encode()
-    (out / rally_file).write_bytes(content)
-    (out / (rally_file + ".gz")).write_bytes(gzip.compress(content, compresslevel=6, mtime=0))
-    rally_engines, rally_handling = vehicle_stages(assets, "Rally")
-    (out / "vehicles.json").write_text(json.dumps({"Rally": {
-        "name": names["Car_Rally"], "file": rally_file, "bodyCount": len(rally["bodies"]),
-        "defaultDecal": rally_skin["Decal"], "audio": audio_event.split("/")[-1].lower(),
-        "engines": rally_engines, "handlingStages": rally_handling,
-    }}))
+    cars = document(assets.read("VuDBAsset/CarDB"))
+    wheels = document(assets.read("VuDBAsset/WheelDB"))
+    skins = document(assets.read("VuDBAsset/CarSkinDB"))
+    catalog = {}
+    for key, car in cars.items():
+        if key in ("Default", "Buggy"):
+            continue
+        vehicle = vehicle_setup(assets, out, key)
+        models = [*vehicle["bodies"], vehicle["wheel"]]
+        if car["RearWheels"] != car["FrontWheels"]:
+            rear = wheels[car["RearWheels"]]
+            vehicle["rearWheel"] = rear["LOD 1 Model Asset"]
+            vehicle["rearWheelMotion"] = {
+                "radius": rear["Radius"], "blurDegreesPerSecond": rear["Blur Angular Velocity"],
+                "blurTexture": write_texture(assets, rear["Blur Skin"]["Textures"]["DiffuseTexture"], out),
+            }
+            models.append(vehicle["rearWheel"])
+        geometry = {name: mesh(assets.read("VuStaticModelAsset/" + name), assets) for name in models}
+        vehicle["textures"] = write_textures(assets, geometry, out)
+        vehicle["models"] = geometry
+        vehicle["decalColor"] = paints[skins[key]["DecalColor"]]
+        vehicle["camera"] = camera_setup(car["Camera"], constants)
+        clips = engine_clips(car["Engine"]["Audio"]["Run"])
+        recordings.update(clips.values())
+        filename = f"vehicle-{key}.json"
+        content = json.dumps(vehicle, separators=(",", ":"), allow_nan=False).encode()
+        (out / filename).write_bytes(content)
+        (out / (filename + ".gz")).write_bytes(gzip.compress(content, compresslevel=6, mtime=0))
+        tunes, stages = vehicle_stages(assets, key)
+        catalog[key] = {
+            "name": names["Car_" + key], "file": filename, "bodyCount": len(vehicle["bodies"]),
+            "defaultDecal": skins[key]["Decal"], "audioClips": clips,
+            "engines": tunes, "handlingStages": stages,
+        }
+    extract_race_audio(assets, sound_library, out, recordings)
+    (out / "vehicles.json").write_text(json.dumps(catalog))
     courses, bundles, mesh_cache = {}, {}, {}
-    camera = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Camera"]
     missile = effects["Disco"]["MissileData"]
     victim = effects[missile["CarEffect"]]
     ball = missile["LoopingPfx"]
@@ -802,13 +827,7 @@ def prepare(apk, out):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache, buggy)
         courses[course]["startLights"] = start_lights
         courses[course]["disco"] = disco
-        bundles[course]["camera"] = {
-            "verticalFov": constants["Camera"]["VerticalFOV"],
-            "localOffset": vector(camera, "Target Local Offset", 0),
-            "worldHeight": camera["Target World Z Offset"],
-            "pitch": camera["Ideal Pitch"], "distance": camera["Ideal Distance"],
-            "lagDistance": camera["Lag Distance"],
-        }
+        bundles[course]["camera"] = camera_setup(cars["Buggy"]["Camera"], constants)
         bundles[course]["abilitySounds"] = {key: name + ".ogg" for key, name in ability_sounds.items()}
         bundles[course]["lineMap"] = line_map
         bundles[course]["decals"] = decals

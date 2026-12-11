@@ -24,23 +24,59 @@ def page(sequence, flags, granule, packets):
     return data
 
 
-def extract_race_audio(assets, library, out, event, ability_sounds):
+def audio_pages(headers, packets, samples):
+    if sum(len(packet) // 255 + 1 for packet in packets) <= 255:
+        return page(2, 4, samples, packets)
+
+    from fsb5.vorbis import VorbisInfo, VorbisComment, rebuild_setup_header, vorbis
+
+    info, comment = VorbisInfo(), VorbisComment()
+    for index, data in enumerate(headers):
+        packet = rebuild_setup_header(data)
+        packet.b_o_s = int(index == 0)
+        packet.packetno = index
+        vorbis.vorbis_synthesis_headerin(info, comment, packet)
+    pages = bytearray()
+    batch = []
+    sequence, used, granule, previous = 2, 0, 0, 0
+    for data in packets:
+        count = len(data) // 255 + 1
+        if used + count > 255:
+            pages.extend(page(sequence, 0, granule, batch))
+            sequence += 1
+            batch, used = [], 0
+        block = vorbis.vorbis_packet_blocksize(info, rebuild_setup_header(data))
+        if previous:
+            granule += (previous + block) // 4
+        previous = block
+        batch.append(data)
+        used += count
+    pages.extend(page(sequence, 4, samples, batch))
+    return pages
+
+
+def engine_clips(event):
+    bands = ("idle", "onlow", "onmid", "onhigh", "offlow", "offmid", "offhigh")
+    name = event.rsplit("/", 1)[-1]
+    if name == "Jet":
+        files = ["Jet_wine", "Jet_Med_freq", "Jet_burner", "Jet_burner",
+                 "Jet_wine", "Jet_Med_freq", "Jet_Med_freq"]
+    else:
+        prefix = {"V8_Muscle": "v8muscle", "F1_V12": "f1v12", "V10_Viper": "viper"}.get(name, name.lower())
+        samples = list(bands)
+        if prefix in ("v8muscle", "f1v12"):
+            samples[1:3] = ["onverylow", "onlow"]
+            samples[4:6] = ["offverylow", "offlow"]
+        elif prefix == "viper":
+            samples[4] = "offverylow"
+        files = [prefix + "_" + band for band in samples]
+    return dict(zip(bands, files))
+
+
+def extract_race_audio(assets, library, out, recordings):
     bank = assets.read("VuAudioBankAsset/Master")
     samples = fsb5.FSB5(bank[bank.index(b"FSB5") :]).samples
-    prefix = event.split("/")[-1].lower()
-    names = {
-        prefix + "_" + suffix
-        for suffix in (
-            "idle",
-            "onlow",
-            "onmid",
-            "onhigh",
-            "offlow",
-            "offmid",
-            "offhigh",
-        )
-    }
-    names.update(ability_sounds)
+    names = set(recordings)
     for sample in samples:
         if sample.name not in names:
             continue
@@ -68,7 +104,7 @@ def extract_race_audio(assets, library, out, event, ability_sounds):
         stream = (
             page(0, 2, 0, [ident])
             + page(1, 0, 0, [comment, setup])
-            + page(2, 4, sample.samples, packets)
+            + audio_pages((ident, comment, setup), packets, sample.samples)
         )
         (out / (sample.name + ".ogg")).write_bytes(stream)
         names.remove(sample.name)
