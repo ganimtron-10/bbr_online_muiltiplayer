@@ -2,6 +2,44 @@ const $ = (id) => document.getElementById(id);
 const host = document.body.dataset.host === "1";
 const roomCode = document.body.dataset.room;
 const keys = new Set();
+const soundtrack = $("soundtrack");
+let trackIndex = 0;
+
+function stopMusic() {
+  soundtrack.pause();
+  soundtrack.removeAttribute("src");
+  soundtrack.load();
+  $("music").setAttribute("aria-pressed", "false");
+  $("music").textContent = "Music";
+}
+
+async function playTrack() {
+  if (!racing || !game.playlist.length) return;
+  const track = game.playlist[trackIndex];
+  soundtrack.volume = track.volume;
+  soundtrack.src = "/static/local-game/" + track.file;
+  $("music").setAttribute("aria-pressed", "true");
+  $("music").textContent = "Mute music";
+  try {
+    await soundtrack.play();
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      stopMusic();
+      $("music").textContent = "Retry music";
+    }
+  }
+}
+
+soundtrack.onended = () => {
+  if (!racing || $("music").getAttribute("aria-pressed") !== "true") return;
+  trackIndex = (trackIndex + 1) % game.playlist.length;
+  playTrack();
+};
+$("music").onclick = () => {
+  if ($("music").getAttribute("aria-pressed") === "true") stopMusic();
+  else playTrack();
+};
+
 const colors = [0xf05c3e, 0x42a9df, 0xfbd05a, 0x9dc868];
 const remotes = new Map();
 const results = new Map();
@@ -326,6 +364,7 @@ async function loadGame() {
     paint,
     maxSpeed: bits.getFloat32(0, true),
     handling: course.handling,
+    playlist: course.playlist ?? [],
   };
 }
 
@@ -407,6 +446,8 @@ function tick(now) {
   frame = requestAnimationFrame(tick);
 }
 function stop() {
+  stopMusic();
+  $("music").hidden = true;
   racing = false;
   cancelAnimationFrame(frame);
   keys.clear();
@@ -491,6 +532,7 @@ function connect() {
   socket.on("room:state", updateRoom);
   socket.on("race:go", (data) => {
     results.clear();
+    $("music").hidden = !game.playlist.length;
     laps = data.laps;
     distance = 0;
     speed = 0;

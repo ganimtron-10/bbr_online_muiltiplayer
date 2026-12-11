@@ -2,7 +2,7 @@
 <title>BeachA · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css"></head>
 <body data-room="{{room}}" data-host="{{1 if host else 0}}">
 <canvas id="view" aria-label="BeachA racing circuit"></canvas>
-<header><strong>BeachA</strong><span id="hud">Loading circuit…</span></header>
+<header><strong>BeachA</strong><span id="hud">Loading circuit…</span><audio id="soundtrack" preload="none"></audio><button id="music" hidden aria-pressed="false">Music</button></header>
 <section id="panel"><h1>BeachA</h1><p>Room <b>{{room}}</b></p>
 <label>Driver <input id="name" maxlength="24" value="{{'Host' if host else 'Player'}}"></label>
 {% if host %}<label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>

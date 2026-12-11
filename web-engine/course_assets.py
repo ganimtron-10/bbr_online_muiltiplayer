@@ -235,6 +235,18 @@ def prepare(apk, out):
     if current != start or len(route) < 3:
         raise ValueError("Primary route did not close at the starting grid")
     out.mkdir(parents=True, exist_ok=True)
+    playlist = []
+    with ZipFile(apk) as package:
+        expansion = Archive(package.read("assets/Expansion.apf"))
+    for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
+        stream = track["Stream"]
+        data = expansion.read("VuAudioStreamAsset/" + stream)
+        size, = struct.unpack_from("<I", data)
+        if size != len(data) - 4 or data[4:7] != b"ID3":
+            raise ValueError(f"Unexpected audio stream for {stream}")
+        filename = stream + ".mp3"
+        (out / filename).write_bytes(data[4:])
+        playlist.append({"file": filename, "volume": 10 ** (track["Volume"] / 20)})
     textures = {}
     for material in sorted(
         {part["material"] for pieces in models.values() for part in pieces}
@@ -273,6 +285,7 @@ def prepare(apk, out):
     buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     bundle = dict(
+        playlist=playlist,
         handling={
             "mass": buggy["Mass"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
