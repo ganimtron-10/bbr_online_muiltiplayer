@@ -1,3 +1,4 @@
+import { raceGamepad } from "./race-gamepad.mjs";
 import { decodeCourseGeometry } from "./course-geometry.mjs";
 import { createLineMap } from "./line-map.mjs";
 import { wheelContactSampler } from "./wheel-contacts.mjs";
@@ -7,12 +8,20 @@ const $ = (id) => document.getElementById(id);
 const host = document.body.dataset.host === "1";
 const roomCode = document.body.dataset.room;
 const controls = new Map(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "LookBack"].map(key => [key, new Set()]));
+const gamepad = raceGamepad(
+  () => navigator.getGamepads?.() ?? [],
+  activateItem,
+  () => $("ghost").click(),
+);
+addEventListener("gamepadconnected", gamepad.discover);
+addEventListener("gamepaddisconnected", gamepad.discover);
 function pressed(key) {
   return controls.get(key).size > 0;
 }
 function releaseControls() {
   advancePhysics(performance.now());
   for (const sources of controls.values()) sources.clear();
+  gamepad.clear();
 }
 const motor = engineAudio($("engine-sound"));
 const soundtrack = $("soundtrack");
@@ -914,7 +923,7 @@ async function loadGame() {
 }
 
 function steerInput() {
-  return Number(pressed("ArrowLeft")) - Number(pressed("ArrowRight"));
+  return (Number(pressed("ArrowLeft")) - Number(pressed("ArrowRight"))) || gamepad.state.steer;
 }
 
 function drive(dt, stepTime) {
@@ -929,10 +938,10 @@ function drive(dt, stepTime) {
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
   const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
-  const throttle = pressed("ArrowUp");
-  const brake = pressed("ArrowDown");
-  const driveDemand = boosting ? driveAcceleration * game.boost.Power : throttle ? driveAcceleration : 0;
-  const brakeDemand = brake ? config.brakeForce / config.mass : 0;
+  const throttle = pressed("ArrowUp") ? 1 : gamepad.state.throttle;
+  const brake = pressed("ArrowDown") ? 1 : gamepad.state.brake;
+  const driveDemand = boosting ? driveAcceleration * game.boost.Power : throttle * driveAcceleration;
+  const brakeDemand = brake * config.brakeForce / config.mass;
   const coast = !boosting && !throttle && !brake ? 1.8 : 0;
   const tireAccel = game.tireAcceleration(driveDemand - brakeDemand - coast,
     airborne ? 0 : normalAccel, friction, config.longFriction);
@@ -1001,15 +1010,16 @@ function tick(now) {
   }
   if (!$("ghost").hidden && $("ghost").disabled && now >= goAt) $("ghost").disabled = false;
   advancePhysics(now);
+  if (document.hasFocus()) gamepad.poll();
   if (now >= goAt && distance < laps * game.length) {
     if (now - lastSend >= 100) {
-      motor.update(speed, game.engineRevs(), pressed("ArrowUp") || now < boostUntil);
+      motor.update(speed, game.engineRevs(), pressed("ArrowUp") || gamepad.state.throttle > 0 || now < boostUntil);
       const position = [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
         Math.round(direction * 1000) / 1000,
       ];
-      const steer = steerInput();
+      const steer = Math.round(steerInput() * 100) / 100;
       if (airborne || steer) position.push(airborne ? Math.round((height - localContact.height) * 100) / 100 : 0);
       if (steer) position.push(steer);
       const changed = !lastPosition || position.length !== lastPosition.length ||
@@ -1179,7 +1189,7 @@ function connect() {
     if (!data.room) return;
     joined = true;
     $("join").hidden = true;
-    invite = data.playUrl || location.origin + location.pathname;
+    invite = new URL(data.invitePath || data.playUrl || location.pathname, location.origin).href;
     $("invite").hidden = false;
     document
       .querySelectorAll("#panel label")
@@ -1248,6 +1258,8 @@ function connect() {
     goAt = last + 2000;
     lastPosition = null;
     accumulator = 0;
+    gamepad.clear();
+    gamepad.discover();
     racing = true;
     if (!document.hidden) frame = requestAnimationFrame(tick);
   });

@@ -329,6 +329,7 @@ def host_join(data):
         "host:joined",
         {
             "room": public_room(room),
+            "invitePath": url_for("browser_race", room=code) if room.browser and not PUBLIC_URL else None,
             "playUrl": origin_url() + url_for("browser_race" if room.browser else "play", room=code),
         },
     )
