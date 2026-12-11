@@ -385,15 +385,53 @@ async function loadGame() {
     if (!placements.has(model)) placements.set(model, []);
     placements.get(model).push(matrix);
   }
+  const sceneryBatches = [];
   for (const [model, matrices] of placements) {
+    const meshes = [];
+    const modelBounds = new T.Box3();
+    const cullCopies = matrices.length >= 4;
     for (const { geo, name } of parts(model)) {
-      const mesh = new T.InstancedMesh(
-        geo,
-        material(sceneryColor(name), name),
-        matrices.length,
-      );
-      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      const mesh = new T.InstancedMesh(geo, material(sceneryColor(name), name), matrices.length);
+      if (cullCopies) {
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        modelBounds.union(geo.boundingBox);
+        mesh.frustumCulled = false;
+        if (meshes.length) mesh.instanceMatrix = meshes[0].instanceMatrix;
+        else mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      } else {
+        matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      }
+      meshes.push(mesh);
       scene.add(mesh);
+    }
+    if (cullCopies && meshes.length) {
+      sceneryBatches.push({
+        meshes, matrices, bounds: matrices.map(matrix => modelBounds.clone().applyMatrix4(matrix)),
+        indices: new Int32Array(matrices.length).fill(-1),
+      });
+    }
+  }
+  const frustum = new T.Frustum();
+  const viewProjection = new T.Matrix4();
+  function cullScenery() {
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const { meshes, matrices, bounds, indices } of sceneryBatches) {
+      let count = 0, changed = false;
+      for (let i = 0; i < bounds.length; i++) {
+        if (!frustum.intersectsBox(bounds[i])) continue;
+        if (indices[count] !== i) {
+          meshes[0].setMatrixAt(count, matrices[i]);
+          indices[count] = i;
+          changed = true;
+        }
+        count++;
+      }
+      if (changed) meshes[0].instanceMatrix.needsUpdate = true;
+      for (const mesh of meshes) {
+        mesh.count = count;
+        mesh.visible = count > 0;
+      }
     }
   }
   function ghostMaterial(mat, active) {
@@ -643,6 +681,7 @@ async function loadGame() {
       p.z + 1,
     );
     positionSky();
+    cullScenery();
     renderer.render(scene, camera);
   }
   const renderScales = [1, 0.8, 0.65, 0.5];
