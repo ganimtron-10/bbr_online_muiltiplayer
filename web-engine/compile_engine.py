@@ -1,4 +1,4 @@
-"""Lift two ARM Thumb game routines to a standalone, import-free WASM module."""
+"""Build an import-free WASM module of Beach Buggy Racing engine routines."""
 
 import argparse
 import hashlib
@@ -84,6 +84,7 @@ def compile_apk(apk, out):
     for symbol_name, (export, returns_value) in FUNCTIONS.items():
         symbol, = symbols.get_symbol_by_name(symbol_name)
         functions.append(lift(symbol, elf.get_section(symbol["st_shndx"]), decoder, export, returns_value))
+    functions.append(Path(__file__).with_name("chassis_drag.wat").read_text())
     out.write_bytes(wat2wasm('(module (memory (export "memory") 1 1)\n' + "\n".join(functions) + ")"))
 
 

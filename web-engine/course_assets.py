@@ -372,6 +372,7 @@ def build_course(assets, course, out, playlist):
         playlist=playlist,
         handling={
             "mass": buggy["Mass"],
+            "dragCoefficient": buggy["Chassis"]["Drag Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(
                 s["Friction"] for s in surfaces if s["Name"] == "Sand"

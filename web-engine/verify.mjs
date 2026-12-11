@@ -30,4 +30,15 @@ assert.equal(engine.getMaxForwardSpeed(512), 0);
 memory.setFloat32(1028, 36, true);
 asBits.setInt32(0, engine.getMaxForwardSpeed(512), true);
 assert.equal(asBits.getFloat32(0, true), 16.09343910217285);
-console.log("Four racing-line positions and two speed cases passed.");
+for (const [velocity, contacts, expected] of [
+  [[3, 4, 0], 4, [-7.500000476837158, -10, 0]],
+  [[-4, 0, 0], 2, [4, 0, 0]],
+  [[3, 4, 0], 0, [0, 0, 0]],
+  [[0.0003, 0, 0], 4, [0, 0, 0]],
+]) {
+  for (let axis = 0; axis < 3; axis++) memory.setFloat32(4 * axis, 1, true);
+  engine.applyChassisDrag(...velocity, 0.5, contacts, 0);
+  for (let axis = 0; axis < 3; axis++)
+    assert.equal(memory.getFloat32(4 * axis, true), 1 + expected[axis]);
+}
+console.log("Racing-line, maximum-speed and chassis drag checks passed.");

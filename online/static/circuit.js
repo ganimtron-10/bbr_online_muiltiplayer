@@ -410,6 +410,15 @@ async function loadGame() {
     scene,
     paint,
     maxSpeed: bits.getFloat32(0, true),
+    dragForce(speed) {
+      // The track simulation keeps four wheels grounded. Drag opposes velocity
+      // in every direction, so its longitudinal component is enough here.
+      mem.setFloat32(16, 0, true);
+      mem.setFloat32(20, 0, true);
+      mem.setFloat32(24, 0, true);
+      engine.applyChassisDrag(speed, 0, 0, course.handling.dragCoefficient, 4, 16);
+      return mem.getFloat32(16, true);
+    },
     boost: course.boost,
     refreshMarkers,
     handling: course.handling,
@@ -431,7 +440,7 @@ function drive(dt) {
       ? 8.5
       : -1.8;
   const braking = keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
-  speed = Math.max(0, speed + (acceleration - braking) * dt);
+  speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
   // Turn the chassis first. The tire contact direction catches up on loose sand.
