@@ -700,6 +700,7 @@ async function loadGame() {
     refreshMarkers,
     lineMap: createLineMap($("line-map"), course.lineMap, base),
     handling: course.handling,
+    abilitySounds: course.abilitySounds ?? {},
     playlist: course.playlist ?? [],
   };
 }
@@ -1040,11 +1041,13 @@ function connect() {
   socket.on("race:zorp-lock", ([source, target]) => {
     if (source === socket.id) {
       $("ghost").hidden = true;
+      motor.playEffect(game.abilitySounds.zorpLock);
       showZorp("Locking onto " + racerNames.get(target));
     } else if (target === socket.id) showZorp("TeleZorp locked on");
   });
   socket.on("race:zorp-missed", () => {
     $("ghost").hidden = true;
+    motor.playEffect(game.abilitySounds.zorpMiss);
     showZorp("TeleZorp missed");
   });
   socket.on("race:zorp-swap", ([token, moves]) => {
@@ -1059,6 +1062,7 @@ function connect() {
         airborne = false;
         lastPosition = null;
         socket.emit("race:zorp-ready", token);
+        motor.playEffect(game.abilitySounds.zorpSuccess);
         showZorp("TeleZorp");
       } else {
         const rival = remotes.get(id);
@@ -1076,6 +1080,7 @@ function connect() {
     game.setGhost(id, true);
     if (id === socket.id) {
       oilyUntil = 0;
+      motor.playEffect(game.abilitySounds.ghost);
       $("ghost").hidden = true;
     }
   });

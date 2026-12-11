@@ -19,7 +19,7 @@ import texture2ddecoder
 
 from compile_engine import compile_apk
 from road_surface import RoadSurface
-from engine_audio import extract_engine
+from engine_audio import extract_race_audio
 
 APK_HASH = "0777b6e2961f21ef286a13a475ad1744caee7b48f2ddb9574ed0dce1d1ea8541"
 THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
@@ -630,7 +630,15 @@ def prepare(apk, out):
         assets.add(package.read("assets/Expansion.apf"))
     out.mkdir(parents=True, exist_ok=True)
     event = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Engine"]["Audio"]["Run"]
-    extract_engine(assets, sound_library, out, event)
+    effects = document(assets.read("VuDBAsset/CarEffectDB"))
+    ability_sounds = {
+        key: effects[driver][field].rsplit("/", 1)[-1]
+        for key, driver, field in (
+            ("zorpLock", "Alien", "StartSfx"), ("zorpSuccess", "Alien", "SuccessSfx"),
+            ("zorpMiss", "Alien", "FailSfx"), ("ghost", "Skeleton", "StartSfx"),
+        )
+    }
+    extract_race_audio(assets, sound_library, out, event, ability_sounds.values())
     texture = assets.read("VuTextureAsset/Pfx/OilSlick")
     width, height = struct.unpack_from("<II", texture, 46)
     if struct.unpack_from("<I", texture, 33)[0] != 0x83F3:
@@ -680,6 +688,7 @@ def prepare(apk, out):
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        bundles[course]["abilitySounds"] = {key: name + ".ogg" for key, name in ability_sounds.items()}
         bundles[course]["lineMap"] = line_map
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]

@@ -8,7 +8,40 @@ export function engineAudio(button) {
     }
     active = voice = clips = null;
     button.setAttribute("aria-pressed", "false");
-    button.textContent = "Engine";
+    button.textContent = "Race sound";
+  }
+
+  async function loadClip(session, file) {
+    const response = await fetch("/static/local-game/" + file, { signal: session.abort.signal });
+    if (!response.ok) throw Error("Race recording unavailable");
+    return session.context.decodeAudioData(await response.arrayBuffer());
+  }
+
+  async function playEffect(file) {
+    const session = active;
+    if (!session || !file) return;
+    const sequence = ++session.effectSequence;
+    session.effect?.stop();
+    session.effect = null;
+    try {
+      if (!session.effects.has(file)) session.effects.set(file, loadClip(session, file));
+      const buffer = await session.effects.get(file);
+      if (session !== active || sequence !== session.effectSequence) return;
+      const source = session.context.createBufferSource();
+      const gain = session.context.createGain();
+      source.buffer = buffer;
+      gain.gain.value = 0.32;
+      source.connect(gain).connect(session.context.destination);
+      session.effect = source;
+      source.onended = () => {
+        if (session.effect === source) session.effect = null;
+        source.disconnect();
+        gain.disconnect();
+      };
+      source.start();
+    } catch {
+      session.effects.delete(file);
+    }
   }
 
   function update(speed, revs, throttle) {
@@ -40,28 +73,26 @@ export function engineAudio(button) {
 
   button.onclick = async () => {
     if (active) return stop();
-    const session = { context: new AudioContext(), abort: new AbortController() };
+    const session = { context: new AudioContext(), abort: new AbortController(), effects: new Map(), effectSequence: 0 };
     active = session;
-    button.textContent = "Loading engine…";
+    button.textContent = "Loading sound…";
     button.setAttribute("aria-pressed", "true");
     try {
       await session.context.resume();
       const names = ["idle", "onlow", "onmid", "onhigh", "offlow", "offmid", "offhigh"];
-      const buffers = await Promise.all(names.map(async (name) => {
-        const response = await fetch("/static/local-game/v6_" + name + ".ogg", { signal: session.abort.signal });
-        if (!response.ok) throw Error("Engine recording unavailable");
-        return [name, await session.context.decodeAudioData(await response.arrayBuffer())];
-      }));
+      const buffers = await Promise.all(names.map(async name =>
+        [name, await loadClip(session, "v6_" + name + ".ogg")]
+      ));
       if (active !== session) return;
       clips = Object.fromEntries(buffers);
-      button.textContent = "Mute engine";
+      button.textContent = "Mute race sound";
       update(0, 0, false);
     } catch {
       if (active === session) {
         stop();
-        button.textContent = "Retry engine";
+        button.textContent = "Retry sound";
       }
     }
   };
-  return { stop, update };
+  return { stop, update, playEffect };
 }

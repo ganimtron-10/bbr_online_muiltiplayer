@@ -1,4 +1,4 @@
-"""Wrap the buggy's short FMOD Vorbis loops in browser-readable Ogg pages."""
+"""Wrap short FMOD Vorbis recordings in browser-readable Ogg pages."""
 
 import struct
 import zlib
@@ -24,7 +24,7 @@ def page(sequence, flags, granule, packets):
     return data
 
 
-def extract_engine(assets, library, out, event):
+def extract_race_audio(assets, library, out, event, ability_sounds):
     bank = assets.read("VuAudioBankAsset/Master")
     samples = fsb5.FSB5(bank[bank.index(b"FSB5") :]).samples
     prefix = event.split("/")[-1].lower()
@@ -40,6 +40,7 @@ def extract_engine(assets, library, out, event):
             "offhigh",
         )
     }
+    names.update(ability_sounds)
     for sample in samples:
         if sample.name not in names:
             continue
@@ -72,4 +73,4 @@ def extract_engine(assets, library, out, event):
         (out / (sample.name + ".ogg")).write_bytes(stream)
         names.remove(sample.name)
     if names:
-        raise ValueError(f"Missing engine recordings: {sorted(names)}")
+        raise ValueError(f"Missing race recordings: {sorted(names)}")
