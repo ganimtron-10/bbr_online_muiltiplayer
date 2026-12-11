@@ -134,20 +134,27 @@ async function loadGame() {
     length += len;
   });
   const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  for (let i = 0; i < segments.length; i++) {
+    const current = segments[i];
+    const prev = segments[(i + segments.length - 1) % segments.length];
+    const next = segments[(i + 1) % segments.length];
+    current.turnIn = 0.5 * wrapAngle(current.angle - prev.angle);
+    current.turnOut = 0.5 * wrapAngle(next.angle - current.angle);
+  }
   function sample(d, offset = 0) {
     const pos = ((d % length) + length) % length;
-    let i = segments.findIndex((s) => pos < s.start + s.len);
-    if (i < 0) i = 0;
+    let i = 0, end = segments.length - 1;
+    while (i < end) {
+      const mid = (i + end) >>> 1;
+      if (pos < segments[mid + 1].start) end = mid;
+      else i = mid + 1;
+    }
     const a = segments[i],
       b = segments[(i + 1) % segments.length];
-    const prev = segments[(i + segments.length - 1) % segments.length];
     const t = Math.max(0, Math.min(1, (pos - a.start) / a.len));
     bits.setFloat32(0, t, true);
     engine.pointAlongRacingLine(a.ptr, bits.getUint32(0, true), 0);
-    const angle =
-      a.angle +
-      (t - 1) * 0.5 * wrapAngle(a.angle - prev.angle) +
-      t * 0.5 * wrapAngle(b.angle - a.angle);
+    const angle = a.angle + (t - 1) * a.turnIn + t * a.turnOut;
     return {
       x: mem.getFloat32(0, true) - Math.sin(angle) * offset,
       y: mem.getFloat32(4, true) + Math.cos(angle) * offset,
@@ -186,21 +193,21 @@ async function loadGame() {
   surface(shoulder, 0xc7a575);
   const grid = sample(0),
     stripeCount = 16;
-  const finish = new T.Group();
+  const finish = new T.InstancedMesh(
+    new T.PlaneGeometry(1, (2 * grid.width) / stripeCount),
+    new T.MeshBasicMaterial(),
+    stripeCount * 2,
+  );
   finish.rotation.z = grid.angle;
   finish.position.set(grid.x, grid.y, grid.z + 0.09);
-  const dark = new T.MeshBasicMaterial({ color: 0x253337 }),
-    light = new T.MeshBasicMaterial({ color: 0xfff8d8 });
-  const square = new T.PlaneGeometry(1, (2 * grid.width) / stripeCount);
+  const dark = new T.Color(0x253337), light = new T.Color(0xfff8d8);
+  const tile = new T.Matrix4();
   for (let row = 0; row < 2; row++)
     for (let col = 0; col < stripeCount; col++) {
-      const tile = new T.Mesh(square, (col + row) % 2 ? dark : light);
-      tile.position.set(
-        row - 0.5,
-        ((col + 0.5) * 2 * grid.width) / stripeCount - grid.width,
-        0,
-      );
-      finish.add(tile);
+      const index = row * stripeCount + col;
+      tile.makeTranslation(row - 0.5, ((col + 0.5) * 2 * grid.width) / stripeCount - grid.width, 0);
+      finish.setMatrixAt(index, tile);
+      finish.setColorAt(index, (col + row) % 2 ? dark : light);
     }
   scene.add(finish);
   const sea = new T.Mesh(
@@ -298,15 +305,18 @@ async function loadGame() {
         ),
       );
     }
-    for (const x of [-0.88, 0.88])
-      for (const y of [-1.0, 1.05]) {
-        for (const { geo, name } of parts(course.wheel)) {
-          const w = new T.Mesh(geo, material(0x333637, name));
-          w.position.set(x, y, 0.34);
-          if (x < 0) w.rotation.z = Math.PI;
-          group.add(w);
+    for (const { geo, name } of parts(course.wheel)) {
+      const wheels = new T.InstancedMesh(geo, material(0x333637, name), 4);
+      const transform = new T.Matrix4();
+      let index = 0;
+      for (const x of [-0.88, 0.88])
+        for (const y of [-1.0, 1.05]) {
+          transform.makeRotationZ(x < 0 ? Math.PI : 0);
+          transform.setPosition(x, y, 0.34);
+          wheels.setMatrixAt(index++, transform);
         }
-      }
+      group.add(wheels);
+    }
     scene.add(group);
     return group;
   }
@@ -340,6 +350,7 @@ async function loadGame() {
     model.rotation.z = p.angle - Math.PI / 2;
     return p;
   }
+  const target = new T.Vector3();
   let cameraReady = false;
   function draw(dt) {
     markerMesh.visible = racing && pickupMode;
@@ -359,7 +370,7 @@ async function loadGame() {
       remote.yaw += (remote.targetYaw - remote.yaw) * k;
       pose(remote.model, remote.d, remote.l, remote.yaw);
     }
-    const target = new T.Vector3(
+    target.set(
       p.x - 7 * Math.cos(p.angle),
       p.y - 7 * Math.sin(p.angle),
       p.z + 3.8,
@@ -512,6 +523,10 @@ function updateRoom(room) {
   for (const [id, r] of remotes)
     if (!drivers.some((p) => p.id === id)) {
       game.scene.remove(r.model);
+      for (const part of r.model.children) {
+        if (part.isInstancedMesh) part.dispose();
+        part.material.dispose();
+      }
       remotes.delete(id);
     }
   for (const p of drivers) {

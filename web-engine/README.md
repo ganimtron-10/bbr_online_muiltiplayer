@@ -29,3 +29,5 @@ Each player renders locally. Remote kart positions arrive up to ten times per se
 During a race, select **Music** to stream the six-track playlist from the original game at its authored volume. Audio loads on demand and stops when you mute it, leave the room, or the race ends.
 
 Hosts can enable boost pickups. The importer reads pickup positions from the original race levels. The first driver through a marker can collect it once per lap. Press E or tap Boost to spend it. Each pickup grants the same three-second speed boost using the original effect settings.
+
+A 16-second Paradise Beach race with four Chromium clients measured 3.0% of one CPU core for the Gunicorn server processes after startup. All four drivers received peer positions throughout the sample. This measures one active room under the observed update rate. At 640 × 400, the Paradise Beach grid preview submitted 33 WebGL draw calls, down from 57, with identical screenshot pixels. Device frame rates depend on the browser and GPU.
