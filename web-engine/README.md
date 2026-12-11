@@ -27,3 +27,5 @@ The preparation step reads the 15 named race circuits from the APK. Each course 
 Each player renders locally. Remote kart positions arrive up to ten times per second and are interpolated between updates. Rooms support one to three laps, a private invite or public listing, up to four drivers, ordered finishes and a rematch. Keyboard controls are WASD or arrows. Touch controls appear on coarse-pointer devices. The renderer caps its pixel ratio and frame rate, instances repeated scenery, and draws on demand while waiting in a room. The server keeps room and race state in memory. The existing streamed Windows game remains available at /create.
 
 During a race, select **Music** to stream the six-track playlist from the original game at its authored volume. Audio loads on demand and stops when you mute it, leave the room, or the race ends.
+
+Hosts can enable boost pickups. The importer reads pickup positions from the original race levels. The first driver through a marker can collect it once per lap. Press E or tap Boost to spend it. Each pickup grants the same three-second speed boost using the original effect settings.

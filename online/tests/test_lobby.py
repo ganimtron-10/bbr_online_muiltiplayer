@@ -129,6 +129,31 @@ class LobbyTests(unittest.TestCase):
             host.emit("race:finish")
             self.assertIn(room.host_id, room.finished)
 
+    def test_shared_boost_can_be_claimed_once_per_lap(self):
+        circuit = {"name": "Test", "file": "test.json", "length": 100,
+                   "pickups": [[10, 0]], "boostSeconds": 3}
+        with patch.dict(server.courses, {"TEST": circuit}):
+            host = self.host("BOOST", browser=True, course="TEST", laps=2)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "BOOST", "browser": True, "course": "TEST"})
+            host.emit("race:start")
+            room = server.rooms["BOOST"]
+            for sid, client in [(room.host_id, host), (next(iter(room.players)), guest)]:
+                server.clients[sid]["lastPosition"] -= 4
+                client.emit("race:position", [10, 0])
+            self.assertEqual(room.collected, {(0, 0)})
+            guest.get_received()
+            guest.emit("race:boost")
+            host.emit("race:boost")
+            host.emit("race:boost")
+            events = [e for e in guest.get_received() if e["name"] == "race:boost"]
+            self.assertEqual([e["args"][0] for e in events], [[room.host_id, 3]])
+            driver = server.clients[next(iter(room.players))]
+            driver["lastPosition"] -= 4
+            guest.emit("race:position", [110, 0])
+            self.assertTrue(driver["boostHeld"])
+            self.assertEqual(room.collected, {(0, 0), (1, 0)})
+
     def test_unknown_course_is_rejected_before_room_creation(self):
         self.assertEqual(self.http.get("/circuit/new?course=missing").status_code, 404)
         host = self.host("UNKNOWN", browser=True, course="missing")

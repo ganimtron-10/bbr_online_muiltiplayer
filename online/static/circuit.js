@@ -49,6 +49,10 @@ let socket,
   joined = false,
   racing = false,
   frame = 0;
+let pickupMode = false,
+  boostHeld = false,
+  boostUntil = 0;
+const collected = new Set();
 let distance = 0,
   lateral = 0,
   speed = 0,
@@ -306,6 +310,28 @@ async function loadGame() {
     scene.add(group);
     return group;
   }
+  const markerMesh = new T.InstancedMesh(
+    new T.OctahedronGeometry(1.2),
+    new T.MeshBasicMaterial({ color: 0xffc236 }),
+    (course.pickups ?? []).length,
+  );
+  scene.add(markerMesh);
+  let markerLap = -1;
+  function refreshMarkers(lap) {
+    let count = 0;
+    for (const [index, [d, l]] of (course.pickups ?? []).entries()) {
+      if (collected.has(lap + ":" + index)) continue;
+      const p = sample(d, l);
+      markerMesh.setMatrixAt(
+        count++,
+        new T.Matrix4().makeTranslation(p.x, p.y, p.z + 1.55),
+      );
+    }
+    markerMesh.count = count;
+    markerMesh.instanceMatrix.needsUpdate = true;
+    markerMesh.computeBoundingSphere();
+    markerLap = lap;
+  }
   const local = kart(colors[0]);
   function pose(model, d, offset, yaw, bodyHeight) {
     const p = sample(d, offset);
@@ -316,6 +342,9 @@ async function loadGame() {
   }
   let cameraReady = false;
   function draw(dt) {
+    markerMesh.visible = racing && pickupMode;
+    const lap = Math.floor(distance / length);
+    if (markerMesh.visible && markerLap !== lap) refreshMarkers(lap);
     const p = pose(
       local,
       distance,
@@ -370,6 +399,8 @@ async function loadGame() {
     scene,
     paint,
     maxSpeed: bits.getFloat32(0, true),
+    boost: course.boost,
+    refreshMarkers,
     handling: course.handling,
     playlist: course.playlist ?? [],
   };
@@ -380,8 +411,14 @@ function drive(dt) {
   const road = game.sample(distance);
   const config = game.handling;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
-  const limit = game.maxSpeed * (offRoad ? 0.65 : 1);
-  const acceleration = keys.has("ArrowUp") ? 8.5 : -1.8;
+  const boosting = performance.now() < boostUntil;
+  const extra = boosting ? game.boost.Speed * 0.44704 : 0;
+  const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
+  const acceleration = boosting
+    ? 8.5 * game.boost.Power
+    : keys.has("ArrowUp")
+      ? 8.5
+      : -1.8;
   const braking = keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
   speed = Math.max(0, speed + (acceleration - braking) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
@@ -435,8 +472,9 @@ function tick(now) {
       socket.emit("race:finish");
     }
   }
-  if (distance < laps * game.length)
-    $("hud").textContent =
+  if (distance < laps * game.length) {
+    const hud = $("hud");
+    const label =
       now < goAt
         ? "Starting in " + Math.ceil((goAt - now) / 1000)
         : "Lap " +
@@ -445,7 +483,10 @@ function tick(now) {
           laps +
           " · " +
           Math.round(speed * 3.6) +
-          " km/h";
+          " km/h" +
+          (now < boostUntil ? " · Boost" : "");
+    if (hud.textContent !== label) hud.textContent = label;
+  }
   if (now - lastDraw >= 1000 / 30 - 1) {
     game.draw(Math.min(0.1, (now - lastDraw) / 1000));
     lastDraw = now;
@@ -453,6 +494,9 @@ function tick(now) {
   frame = requestAnimationFrame(tick);
 }
 function stop() {
+  $("boost").hidden = true;
+  boostHeld = false;
+  boostUntil = 0;
   stopMusic();
   $("music").hidden = true;
   racing = false;
@@ -522,6 +566,7 @@ function connect() {
     };
     if (host)
       Object.assign(data, {
+        boosts: $("boosts").checked,
         remoteLimit: Number($("seats").value),
         listed: $("listed").checked,
         laps: Number($("laps").value),
@@ -544,6 +589,12 @@ function connect() {
   socket.on("room:state", updateRoom);
   socket.on("race:go", (data) => {
     results.clear();
+    collected.clear();
+    boostHeld = false;
+    boostUntil = 0;
+    pickupMode = !!data.boosts;
+    $("boost").hidden = true;
+    game.refreshMarkers(0);
     $("music").hidden = !game.playlist.length;
     laps = data.laps;
     distance = 0;
@@ -563,6 +614,22 @@ function connect() {
     racing = true;
     frame = requestAnimationFrame(tick);
   });
+  socket.on("race:pickup", ([id, lap, index]) => {
+    collected.add(lap + ":" + index);
+    game.refreshMarkers(Math.floor(distance / game.length));
+    if (id === socket.id) {
+      boostHeld = true;
+      $("boost").hidden = false;
+    }
+  });
+  socket.on("race:boost", ([id, seconds]) => {
+    if (id === socket.id) {
+      boostHeld = false;
+      $("boost").hidden = true;
+      boostUntil = performance.now() + seconds * 1000;
+      speed += game.boost.Speed * 0.44704 * game.boost.InstantRatio;
+    }
+  });
   socket.on("race:position", ([id, d, l, yaw = 0]) => {
     const r = remotes.get(id);
     if (r) {
@@ -573,7 +640,10 @@ function connect() {
   });
   socket.on("race:finish", ([id, place]) => {
     results.set(id, place);
-    if (id === socket.id) $("hud").textContent = "Finished · place " + place;
+    if (id === socket.id) {
+      $("boost").hidden = true;
+      $("hud").textContent = "Finished · place " + place;
+    }
   });
   for (const ev of ["error:message", "join:rejected", "connect_error"])
     socket.on(ev, (e) => {
@@ -600,6 +670,14 @@ if (host)
     url.searchParams.set("course", event.target.value);
     location.assign(url);
   };
+function activateBoost() {
+  if (racing && boostHeld && distance < laps * game.length)
+    socket.emit("race:boost");
+}
+$("boost").onclick = activateBoost;
+addEventListener("keydown", (e) => {
+  if (!e.repeat && e.code === "KeyE") activateBoost();
+});
 $("join").onclick = connect;
 $("start").onclick = () => socket.emit("race:start");
 $("invite").onclick = async () => {

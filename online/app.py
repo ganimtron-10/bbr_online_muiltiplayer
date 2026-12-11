@@ -47,6 +47,8 @@ class Room:
     browser: bool = False
     course: str = "BeachA"
     racing: bool = False
+    boosts: bool = True
+    collected: set[tuple[int, int]] = field(default_factory=set)
     laps: int = 1
     started_at: float = 0
     finish_count: int = 0
@@ -222,6 +224,7 @@ def host_join(data):
         return
     room = room_state(code)
     room.course = course
+    room.boosts = data.get("boosts", True) is True
     room.browser = data.get("browser") is True
     room.laps = laps
     room.remote_limit = limit
@@ -291,11 +294,44 @@ def start_race():
         room.started_at = time.monotonic() + 2
         room.finish_count = 0
         room.finished.clear()
+        room.collected.clear()
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
-            clients[sid]["lastPosition"] = room.started_at
-        socketio.emit("race:go", {"laps": room.laps}, to=room.code)
+            clients[sid].update(lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
+                                boostHeld=False, boostUntil=0)
+        socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts}, to=room.code)
         emit_room(room)
+
+
+def collect_boost(room, client, distance, lateral):
+    course = courses[room.course]
+    start = client["distance"]
+    lap = int(start // course["length"])
+    for current in range(lap, min(room.laps, int(distance // course["length"]) + 1)):
+        for index, (along, across) in enumerate(course.get("pickups", ())):
+            mark = current * course["length"] + along
+            if mark < start - 2 or mark > distance + 2 or (current, index) in room.collected:
+                continue
+            fraction = min(1, max(0, (mark - start) / max(.001, distance-start)))
+            crossing = client["lateral"] + fraction * (lateral-client["lateral"])
+            if abs(across-crossing) <= 2:
+                client["boostHeld"] = True
+                room.collected.add((current, index))
+                socketio.emit("race:pickup", [request.sid, current, index], to=room.code)
+                return
+
+
+@socketio.on("race:boost")
+@synchronized
+def use_boost():
+    client = clients.get(request.sid, {})
+    room = rooms.get(client.get("roomCode"))
+    now = time.monotonic()
+    if (room and room.racing and room.boosts and request.sid not in room.finished
+            and client.get("boostHeld") and now >= client["boostUntil"]):
+        duration = courses[room.course]["boostSeconds"]
+        client.update(boostHeld=False, boostUntil=now+duration)
+        socketio.emit("race:boost", [request.sid, duration], to=room.code)
 
 
 @socketio.on("race:position")
@@ -312,8 +348,12 @@ def race_position(data):
     now = time.monotonic()
     delta = now - client["lastPosition"]
     progress = data[0] - client["distance"]
-    if delta < 0.065 or progress < 0 or progress > delta * 45 + 3:
+    speed_limit = 60 if client["lastPosition"] < client["boostUntil"] else 45
+    if delta < 0.065 or progress < 0 or progress > delta * speed_limit + 3:
         return
+    if room.boosts and not client["boostHeld"] and now >= client["boostUntil"]:
+        collect_boost(room, client, data[0], data[1])
+    client["lateral"] = data[1]
     client["distance"] = data[0]
     client["lastPosition"] = now
     socketio.emit("race:position", [request.sid, *data], to=room.code, skip_sid=request.sid)

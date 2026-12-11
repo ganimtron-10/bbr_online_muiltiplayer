@@ -80,6 +80,8 @@ def document(data):
             return [value() for _ in range(integer())]
         if kind == 6:
             return {string(): value() for _ in range(integer())}
+        if kind == 8:
+            return stream.read(integer())
         raise ValueError(f"Unsupported course field {kind}")
 
     result = value()
@@ -150,6 +152,82 @@ def mesh(data):
 def vector(props, name, default):
     axes = props.get(name, {})
     return [axes.get(axis, default) for axis in "XYZ"]
+
+
+def pickup_locations(assets, course, route):
+    root = document(assets.read(f"VuProjectAsset/{course}_Race"))["RootEntity"]
+    row = document(assets.read("VuTemplateAsset/Gameplay/Gameplay_Powerups"))[
+        "RootEntity"
+    ]
+    positions = []
+
+    def transform(point, props):
+        x, y, z = [a * b for a, b in zip(point, vector(props, "Scale", 1))]
+        rx, ry, rz = map(math.radians, vector(props, "Rotation", 0))
+        y, z = y * math.cos(rx) - z * math.sin(rx), y * math.sin(rx) + z * math.cos(rx)
+        x, z = x * math.cos(ry) + z * math.sin(ry), -x * math.sin(ry) + z * math.cos(ry)
+        x, y = x * math.cos(rz) - y * math.sin(rz), x * math.sin(rz) + y * math.cos(rz)
+        return [a + b for a, b in zip((x, y, z), vector(props, "Position", 0))]
+
+    def visit(node, chain, override=None):
+        data = node.get("data", {})
+
+        def pose(data):
+            return (
+                data.get("Components", {})
+                .get("VuTransformComponent", {})
+                .get("Properties", {})
+            )
+
+        chain = [pose(data) | pose(override or {})] + chain
+        kind = node["type"]
+        if kind in ("#Gameplay/Gameplay_Powerup", "VuPowerUpEntity"):
+            point = [0, 0, 0]
+            for props in chain:
+                point = transform(point, props)
+            positions.append(point)
+        elif kind == "#Gameplay/Gameplay_Powerups":
+            overrides = data.get("ChildEntities", {})
+            for child in row["data"]["ChildEntities"]:
+                visit(child, chain, overrides.get(child["name"], {}))
+        else:
+            children = data.get("ChildEntities", [])
+            if isinstance(children, list):
+                for child in children:
+                    visit(child, chain)
+
+    visit(root, [])
+    markers = []
+    for point in positions:
+        nearest = math.inf
+        distance = 0
+        marker = None
+        for a, b in zip(route, route[1:] + route[:1]):
+            delta = [b[i] - a[i] for i in range(3)]
+            length = math.hypot(*delta)
+            if not length:
+                continue
+            t = max(
+                0,
+                min(1, sum((point[i] - a[i]) * delta[i] for i in range(3)) / length**2),
+            )
+            gap = [point[i] - (a[i] + t * delta[i]) for i in range(3)]
+            separation = math.hypot(*gap)
+            if separation < nearest:
+                nearest = separation
+                lateral = (delta[0] * gap[1] - delta[1] * gap[0]) / max(
+                    0.001, math.hypot(*delta[:2])
+                )
+                width = a[3] + t * (b[3] - a[3])
+                marker = (
+                    [round(distance + t * length, 2), round(lateral, 2)]
+                    if abs(lateral) <= width + 1 and abs(gap[2]) < 8
+                    else None
+                )
+            distance += length
+        if marker is not None:
+            markers.append(marker)
+    return sorted(markers)
 
 
 def build_course(assets, course, out, playlist):
@@ -284,7 +362,12 @@ def build_course(assets, course, out, playlist):
         textures[material.lower()] = filename
     buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
+    pickups = pickup_locations(assets, course, route)
+    effect = document(assets.read("VuDBAsset/CarEffectDB"))["Boost"]
+    boost = {key: effect[key] for key in ("Power", "Duration", "InstantRatio", "Speed")}
     bundle = dict(
+        pickups=pickups,
+        boost=boost,
         environment=environment,
         playlist=playlist,
         handling={
@@ -313,6 +396,8 @@ def build_course(assets, course, out, playlist):
     )
     return {
         "file": file.name,
+        "pickups": pickups,
+        "boostSeconds": boost["Duration"],
         "length": sum(
             math.dist(a[:3], b[:3]) for a, b in zip(route, route[1:] + route[:1])
         ),
