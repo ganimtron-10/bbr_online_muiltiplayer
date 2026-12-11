@@ -40,6 +40,7 @@ class Player:
     slot: int
     body: int = 1
     driver: str = "Rad"
+    paint: int | None = None
 
 
 @dataclass
@@ -49,6 +50,7 @@ class Room:
     host_name: str = "Host"
     host_body: int = 1
     host_driver: str = "Rad"
+    host_paint: int | None = None
     browser: bool = False
     course: str = "BeachA"
     racing: bool = False
@@ -87,6 +89,11 @@ def body_choice(data, course):
     return 1
 
 
+def paint_choice(data, course):
+    paint = data.get("paint")
+    return paint if type(paint) is int and paint in courses[course].get("paints", {}).values() else None
+
+
 def driver_choice(data, course):
     choice = data.get("driver")
     return choice if isinstance(choice, str) and choice in courses[course].get("drivers", {}) else "Rad"
@@ -110,6 +117,7 @@ def public_room(room: Room) -> dict[str, object]:
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
         "hostBody": room.host_body,
+        "hostPaint": room.host_paint,
         "hostDriver": room.host_driver,
         "hostId": room.host_id,
         "racing": room.racing,
@@ -122,6 +130,7 @@ def public_room(room: Room) -> dict[str, object]:
                 "name": player.name,
                 "slot": player.slot,
                 "body": player.body,
+                "paint": player.paint,
                 "driver": player.driver,
                 "connected": True,
             }
@@ -274,6 +283,7 @@ def host_join(data):
     room = room_state(code)
     room.course = course
     room.host_body = body_choice(data, course)
+    room.host_paint = paint_choice(data, course)
     room.host_driver = driver_choice(data, course)
     room.boosts = data.get("boosts", True) is True
     room.oil_enabled = room.boosts and data.get("oil") is True and "oil" in courses[course]
@@ -327,6 +337,7 @@ def player_join(data):
         name=str(data.get("name") or f"Player {slot}")[:24],
         slot=slot,
         body=body_choice(data, room.course),
+        paint=paint_choice(data, room.course),
         driver=driver_choice(data, room.course),
     )
     room.players[sid] = player

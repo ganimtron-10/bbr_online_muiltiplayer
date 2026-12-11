@@ -861,9 +861,13 @@ function stop() {
   releaseControls();
   $("touch").hidden = true;
 }
+function selectedPaint() {
+  const value = $("paint")?.value;
+  return value ? Number(value) : null;
+}
 function updateRoom(room) {
   const drivers = [
-    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1, driver: room.hostDriver },
+    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1, paint: room.hostPaint, driver: room.hostDriver },
     ...room.players,
   ];
   for (const [id, r] of remotes)
@@ -879,14 +883,14 @@ function updateRoom(room) {
       slot = p.slot;
       selectedDriver = p.driver;
       if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
-      game.selectKart(colors[slot - 1], p.body ?? 1, p.driver);
+      game.selectKart(p.paint ?? colors[slot - 1], p.body ?? 1, p.driver);
       continue;
     }
     if (!remotes.has(p.id))
       remotes.set(p.id, {
         contact: {},
         lift: 0, targetLift: 0,
-        model: game.kart(colors[p.slot - 1], p.body ?? 1, p.driver),
+        model: game.kart(p.paint ?? colors[p.slot - 1], p.body ?? 1, p.driver),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
         targetD: 0, reportedAt: 0, reportedSpeed: 0,
@@ -929,6 +933,7 @@ function connect() {
       browser: true,
       telezorp: true,
       body: Number($("body").value),
+      paint: selectedPaint(),
       driver: $("driver")?.value ?? "Rad",
       name: $("name").value.trim(),
     };
@@ -1210,7 +1215,8 @@ document.addEventListener("visibilitychange", () => {
 loadGame()
   .then((g) => {
     game = g;
-    $("body").onchange = () => game.selectKart(colors[0], Number($("body").value), $("driver")?.value);
+    $("body").onchange = () => game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value);
+    if ($("paint")) $("paint").onchange = $("body").onchange;
     if ($("driver")) $("driver").onchange = $("body").onchange;
     $("body").onchange();
     $("join").disabled = false;

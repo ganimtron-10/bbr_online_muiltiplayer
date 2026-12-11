@@ -683,6 +683,10 @@ def prepare(apk, out):
             ))
             file.with_suffix(".json.gz").write_bytes(gzip.compress(file.read_bytes(), compresslevel=6, mtime=0))
     line_map = prepare_line_map(assets, out)
+    paints = {
+        entry["Name"]: int.from_bytes(bytes(entry["Color"][channel] for channel in "RGB"), "big")
+        for entry in document(assets.read("VuDBAsset/ColorDB"))
+    }
     courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
@@ -690,6 +694,7 @@ def prepare(apk, out):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
         bundles[course]["abilitySounds"] = {key: name + ".ogg" for key, name in ability_sounds.items()}
         bundles[course]["lineMap"] = line_map
+        courses[course]["paints"] = paints
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
     write_course_bundles(out, courses, bundles, mesh_cache)

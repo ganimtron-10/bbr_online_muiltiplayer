@@ -69,6 +69,18 @@ class LobbyTests(unittest.TestCase):
             self.assertEqual(server.rooms["FALLBACK"].host_body, 1)
             self.assertEqual(server.rooms["FALLBACK"].host_driver, "Rad")
 
+    def test_room_keeps_selected_paint_including_black(self):
+        with patch.dict(server.courses["BeachA"], {"paints": {"Black": 0, "BrightRed": 0xba1a00}}):
+            host = self.host("PAINT", browser=True, paint=0)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "PAINT", "browser": True, "paint": 0xba1a00})
+            host.emit("race:start")
+            snapshot = server.public_room(server.rooms["PAINT"])
+            self.assertEqual(snapshot["hostPaint"], 0)
+            self.assertEqual(snapshot["players"][0]["paint"], 0xba1a00)
+            for invalid in (None, False, -1, 0xffffff, [0]):
+                self.assertIsNone(server.paint_choice({"paint": invalid}, "BeachA"))
+
     def test_host_collision_and_cross_room_signals(self):
         owner = self.host("FIRST")
         outsider = self.host("SECOND")

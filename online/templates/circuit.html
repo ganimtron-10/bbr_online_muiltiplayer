@@ -12,6 +12,7 @@
 <label>Player name <input id="name" maxlength="24" value="{{'Host' if host else 'Player'}}"></label>
 <label>Driver <select id="driver">{% for key, name in courses[course].get("drivers", {"Rad":"Rez"}).items()|sort(attribute="1") %}<option value="{{key}}" {% if key=="Rad" %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
 <label>Buggy body <select id="body">{% for stage in range(1, courses[course].get("bodyCount", 1) + 1) %}<option value="{{stage}}">Stage {{stage}}</option>{% endfor %}</select></label>
+{% if courses[course].get("paints") %}<label>Paint <select id="paint"><option value="">Seat color</option>{% for name, rgb in courses[course].paints.items() %}<option value="{{rgb}}">{{name}}</option>{% endfor %}</select></label>{% endif %}
 {% if host %}<label>Circuit <select id="course">{% for key, item in courses.items() %}<option value="{{key}}" {% if key==course %}selected{% endif %}>{{item.name}}</option>{% endfor %}</select></label><label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>
 <label>Seats <select id="seats">{% for n in range(1,max_guests+1) %}<option value="{{n}}" {% if n==max_guests %}selected{% endif %}>{{n+1}}</option>{% endfor %}</select></label>
 <label><input id="boosts" type="checkbox" checked> Power-up pickups</label>
