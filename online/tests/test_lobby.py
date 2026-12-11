@@ -118,6 +118,38 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(room.finish_count, 0)
         self.assertEqual(target["distance"], 0)
 
+    def test_ghost_ride_blocks_oil_once_per_race(self):
+        settings = {"drivers": {"Skeleton": "McSkelly"}, "ghost": {"duration": 8},
+                    "oil": {"width": 4, "length": 4, "duration": 5}, "pickups": []}
+        with patch.dict(server.courses["BeachA"], settings):
+            host = self.host("GHOST", browser=True, driver="Skeleton")
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "GHOST", "browser": True})
+            host.emit("race:start")
+            room = server.rooms["GHOST"]
+            client = server.clients[room.host_id]
+            guest.get_received()
+            host.emit("race:ghost")
+            self.assertFalse(client["usedAbility"])
+            room.started_at -= 3
+            guest.emit("race:ghost")
+            self.assertFalse(guest.get_received())
+            host.emit("race:ghost")
+            host.emit("race:ghost")
+            self.assertEqual([e["name"] for e in guest.get_received()], ["race:ghost"])
+            room.slicks[1] = (next(iter(room.players)), 3, 0)
+            client["lastPosition"] -= 3
+            host.emit("race:position", [3, 0])
+            self.assertIn(1, room.slicks)
+            client["ghostUntil"] = 0
+            client["lastPosition"] -= .2
+            host.emit("race:position", [4, 0])
+            self.assertFalse(room.slicks)
+            room.racing = False
+            host.emit("race:start")
+            self.assertFalse(client["usedAbility"])
+            self.assertEqual(client["ghostUntil"], 0)
+
     def test_reliable_finish_after_lost_positions(self):
         circuit = {"name": "Test", "file": "test.json", "length": 100.254}
         with patch.dict(server.courses, {"TEST": circuit}):

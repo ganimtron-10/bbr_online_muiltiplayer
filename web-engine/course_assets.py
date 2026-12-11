@@ -440,6 +440,7 @@ def build_course(assets, course, out, playlist):
     pickups = pickup_locations(assets, course, route)
     effects = document(assets.read("VuDBAsset/CarEffectDB"))
     effect = effects["Boost"]
+    ghost = effects["Skeleton"]
     slick = effects["OilSlick"]["OilSlickData"]
     victim = effects[slick["CarEffect"]]
     oil = {
@@ -497,6 +498,10 @@ def build_course(assets, course, out, playlist):
     return {
         "file": file.name,
         "bodyCount": len(bodies),
+        "ghost": {
+            "duration": ghost["Duration"], "alpha": ghost["CarAlpha"],
+            "color": [ghost["OverrideColor"][key] for key in ("R", "G", "B")],
+        },
         "pickups": pickups,
         "boostSeconds": boost["Duration"],
         "oil": oil,

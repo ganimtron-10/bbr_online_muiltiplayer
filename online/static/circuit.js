@@ -49,6 +49,8 @@ const remotes = new Map();
 const results = new Map();
 const racerNames = new Map();
 let nextFinishReport = 0;
+let ghostConfig, selectedDriver;
+const ghostEnds = new Map();
 let socket,
   game,
   invite,
@@ -340,6 +342,23 @@ async function loadGame() {
       scene.add(mesh);
     }
   }
+  function ghostMaterial(mat, active) {
+    const original = mat.userData.beforeGhost;
+    if (active && !original) {
+      mat.userData.beforeGhost = {
+        color: mat.color.clone(), transparent: mat.transparent,
+        opacity: mat.opacity, depthWrite: mat.depthWrite,
+      };
+      const [r, g, b] = ghostConfig.color;
+      mat.color.setRGB(r / 255, g / 255, b / 255, T.SRGBColorSpace);
+      mat.transparent = true;
+      mat.opacity *= ghostConfig.alpha;
+      mat.depthWrite = false;
+    } else if (!active && original) {
+      Object.assign(mat, original);
+      delete mat.userData.beforeGhost;
+    }
+  }
   function kart(color, stage = 1, driverId = "Rad") {
     const group = new T.Group();
     group.userData.stage = stage;
@@ -370,6 +389,7 @@ async function loadGame() {
           driver.material.depthWrite = false;
         }
         driver.position.fromArray(course.driver.offset);
+        if (group.userData.ghost) ghostMaterial(driver.material, true);
         group.add(driver);
       }
     }
@@ -554,6 +574,12 @@ async function loadGame() {
     length,
     removeKart,
     selectKart,
+    setGhost(id, active) {
+      const model = id === socket.id ? local : remotes.get(id)?.model;
+      if (!model) return;
+      model.userData.ghost = active;
+      for (const part of model.children) ghostMaterial(part.material, active);
+    },
     maxSpeed,
     resetGear() {
       mem.setUint32(transmissionState, 0, true);
@@ -651,6 +677,13 @@ function showStanding(now) {
 }
 function tick(now) {
   if (!racing) return;
+  for (const [id, end] of ghostEnds) {
+    if (now >= end) {
+      game.setGhost(id, false);
+      ghostEnds.delete(id);
+    }
+  }
+  if (!$("ghost").hidden && $("ghost").disabled && now >= goAt) $("ghost").disabled = false;
   const elapsed = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (now >= goAt && distance < laps * game.length) {
@@ -690,7 +723,8 @@ function tick(now) {
           " km/h" +
           (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
           (now < boostUntil ? " · Boost" : "") +
-          (now < oilyUntil ? " · Oily tires" : "");
+          (now < oilyUntil ? " · Oily tires" : "") +
+          (ghostEnds.has(socket.id) ? " · Ghost Ride" : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
   if (now - lastDraw >= 1000 / 30 - 1) {
@@ -700,7 +734,13 @@ function tick(now) {
   }
   frame = requestAnimationFrame(tick);
 }
+function clearGhosts() {
+  for (const id of ghostEnds.keys()) game.setGhost(id, false);
+  ghostEnds.clear();
+  $("ghost").hidden = true;
+}
 function stop() {
+  clearGhosts();
   $("standing").hidden = true;
   $("boost").hidden = true;
   heldItem = null;
@@ -731,6 +771,7 @@ function updateRoom(room) {
     racerNames.set(p.id, p.name);
     if (p.id === socket.id) {
       slot = p.slot;
+      selectedDriver = p.driver;
       if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
       game.selectKart(colors[slot - 1], p.body ?? 1, p.driver);
       continue;
@@ -818,6 +859,10 @@ function connect() {
     collected.clear();
     heldItem = null;
     boostUntil = 0;
+    clearGhosts();
+    ghostConfig = data.ghost;
+    $("ghost").hidden = !(ghostConfig && selectedDriver === "Skeleton");
+    $("ghost").disabled = true;
     pickupMode = !!data.boosts;
     oilMode = !!data.oil;
     oilyUntil = 0;
@@ -872,6 +917,15 @@ function connect() {
       $("boost").hidden = true;
     }
   });
+  socket.on("race:ghost", (id) => {
+    if (!racing || !ghostConfig) return;
+    ghostEnds.set(id, performance.now() + 1000 * ghostConfig.duration);
+    game.setGhost(id, true);
+    if (id === socket.id) {
+      oilyUntil = 0;
+      $("ghost").hidden = true;
+    }
+  });
   socket.on("race:oil-hit", ([driver, id, seconds]) => {
     game.removeSlick(id);
     if (driver === socket.id) oilyUntil = performance.now() + seconds * 1000;
@@ -891,6 +945,7 @@ function connect() {
   });
   socket.on("race:finish", ([id, place]) => {
     results.set(id, place);
+    if (id === socket.id) $("ghost").hidden = true;
     const rival = remotes.get(id);
     if (rival) {
       rival.targetD = laps * game.length;
@@ -935,8 +990,13 @@ function activateItem() {
   if (racing && heldItem && distance < laps * game.length)
     socket.emit("race:use");
 }
+$("ghost").onclick = () => {
+  if (racing && !$("ghost").hidden && performance.now() >= goAt && distance < laps * game.length)
+    socket.emit("race:ghost");
+};
 $("boost").onclick = activateItem;
 addEventListener("keydown", (e) => {
+  if (!e.repeat && e.code === "KeyQ") $("ghost").click();
   if (!e.repeat && e.code === "KeyE") activateItem();
 });
 $("join").onclick = connect;

@@ -329,8 +329,9 @@ def start_race():
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
             clients[sid].update(lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
-                                item=None, boostUntil=0)
-        socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled}, to=room.code)
+                                item=None, boostUntil=0, ghostUntil=0, usedAbility=False)
+        socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
+                                  "ghost": courses[room.course].get("ghost")}, to=room.code)
         emit_room(room)
 
 
@@ -373,6 +374,23 @@ def use_item():
         duration = courses[room.course]["boostSeconds"]
         client["boostUntil"] = now + duration
         socketio.emit("race:boost", [request.sid, duration], to=room.code)
+
+
+@socketio.on("race:ghost")
+@synchronized
+def use_ghost():
+    sid = request.sid
+    client = clients.get(sid, {})
+    room = rooms.get(client.get("roomCode"))
+    now = time.monotonic()
+    if not room or not room.racing or sid in room.finished or now < room.started_at or client["usedAbility"]:
+        return
+    driver = room.host_driver if sid == room.host_id else room.players[sid].driver
+    ghost = courses[room.course].get("ghost")
+    if driver == "Skeleton" and ghost:
+        client["usedAbility"] = True
+        client["ghostUntil"] = now + ghost["duration"]
+        socketio.emit("race:ghost", sid, to=room.code)
 
 
 def hit_oil(room, client, distance, lateral):
@@ -423,7 +441,7 @@ def race_position(data):
         return
     if lift <= 2 and room.boosts and not client["item"] and now >= client["boostUntil"]:
         collect_item(room, client, data[0], data[1])
-    if lift <= 0.15 and room.slicks:
+    if lift <= 0.15 and room.slicks and now >= client["ghostUntil"]:
         hit_oil(room, client, data[0], data[1])
     client["lateral"] = data[1]
     client["distance"] = data[0]
