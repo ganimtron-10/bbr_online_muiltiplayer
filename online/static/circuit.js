@@ -1,3 +1,4 @@
+import { wheelContactSampler } from "./wheel-contacts.mjs";
 import { engineAudio } from "./engine-audio.js";
 
 const $ = (id) => document.getElementById(id);
@@ -56,6 +57,7 @@ let pickupMode = false,
   boostHeld = false,
   boostUntil = 0;
 const collected = new Set();
+const localContact = {};
 let distance = 0,
   lateral = 0,
   speed = 0,
@@ -162,7 +164,8 @@ async function loadGame() {
   function groundAt(distance, lateral, width) {
     if (!course.roadMaterials) return null;
     const rows = course.roadMaterials;
-    const row = Math.round(distance * rows.length / length) % rows.length;
+    const index = Math.round(distance * rows.length / length);
+    const row = ((index % rows.length) + rows.length) % rows.length;
     const lane = Math.max(0, Math.min(4, Math.round(2 + 2 * lateral / width)));
     const surface = course.surfaceTypes[rows[row][lane]];
     return surface?.name === "<none>" ? null : surface;
@@ -190,6 +193,11 @@ async function loadGame() {
       width,
     };
   }
+  const anchors = course.wheelAnchors ?? {
+    Front_L: [-0.88, 1.05, 0.34], Front_R: [0.88, 1.05, 0.34],
+    Rear_L: [-0.88, -1, 0.34], Rear_R: [0.88, -1, 0.34],
+  };
+  const contacts = wheelContactSampler(anchors, sample, groundAt, course.handling.sandFriction);
   const verts = [], indices = [];
   for (let row = 0; row < roadHeights.length; row++) {
     const next = (row + 1) % roadHeights.length;
@@ -348,12 +356,11 @@ async function loadGame() {
       const wheels = new T.InstancedMesh(geo, material(0x333637, name), 4);
       const transform = new T.Matrix4();
       let index = 0;
-      for (const x of [-0.88, 0.88])
-        for (const y of [-1.0, 1.05]) {
-          transform.makeRotationZ(x < 0 ? Math.PI : 0);
-          transform.setPosition(x, y, 0.34);
-          wheels.setMatrixAt(index++, transform);
-        }
+      for (const [x, y, z] of Object.values(anchors)) {
+        transform.makeRotationZ(x < 0 ? Math.PI : 0);
+        transform.setPosition(x, y, z);
+        wheels.setMatrixAt(index++, transform);
+      }
       group.add(wheels);
     }
     scene.add(group);
@@ -389,11 +396,16 @@ async function loadGame() {
     }
   }
   let local = kart(colors[0]);
-  function pose(model, d, offset, yaw, bodyHeight) {
+  function pose(model, d, offset, yaw, contact, bodyHeight, dt) {
     const p = sample(d, offset);
-    model.position.set(p.x, p.y, (bodyHeight ?? p.z) + 0.12);
+    model.position.set(p.x, p.y, (bodyHeight ?? contact.height) + 0.12);
     p.angle += yaw;
-    model.rotation.z = p.angle - Math.PI / 2;
+    const blend = 1 - Math.exp(-12 * dt);
+    model.rotation.set(
+      model.rotation.x + blend * (contact.pitch - model.rotation.x),
+      model.rotation.y + blend * (contact.roll - model.rotation.y),
+      p.angle - Math.PI / 2, "ZXY",
+    );
     return p;
   }
   const target = new T.Vector3();
@@ -402,19 +414,21 @@ async function loadGame() {
     markerMesh.visible = racing && pickupMode;
     const lap = Math.floor(distance / length);
     if (markerMesh.visible && markerLap !== lap) refreshMarkers(lap);
+    if (!racing) contacts(distance, lateral, direction, localContact);
     const p = pose(
       local,
       distance,
       lateral,
       direction,
-      racing ? height : undefined,
+      localContact, racing ? height : undefined, dt,
     );
     for (const remote of remotes.values()) {
       const k = 1 - Math.exp(-15 * dt);
       remote.d += (remote.targetD - remote.d) * k;
       remote.l += (remote.targetL - remote.l) * k;
       remote.yaw += (remote.targetYaw - remote.yaw) * k;
-      pose(remote.model, remote.d, remote.l, remote.yaw);
+      contacts(remote.d, remote.l, remote.yaw, remote.contact);
+      pose(remote.model, remote.d, remote.l, remote.yaw, remote.contact, undefined, dt);
     }
     target.set(
       p.x - 7 * Math.cos(p.angle),
@@ -455,7 +469,7 @@ async function loadGame() {
     removeKart,
     selectBody,
     maxSpeed: bits.getFloat32(0, true),
-    groundAt,
+    groundAt, contacts,
     dragForce(speed) {
       // The track simulation keeps four wheels grounded. Drag opposes velocity
       // in every direction, so its longitudinal component is enough here.
@@ -477,8 +491,7 @@ function drive(dt) {
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
-  // Water uses a separate vehicle model in the original game.
-  const friction = groundType && groundType.name !== "Water" ? groundType.friction : config.sandFriction;
+  const friction = localContact.friction;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
   const boosting = performance.now() < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
@@ -514,8 +527,9 @@ function drive(dt) {
     direction *= Math.exp(-5 * dt);
     travel *= Math.exp(-7 * dt);
   }
+  game.contacts(distance, lateral, direction, localContact);
   const springForce =
-    (next.z - height) * config.spring - verticalSpeed * config.damping;
+    (localContact.height - height) * config.spring - verticalSpeed * config.damping;
   verticalSpeed += (springForce / config.mass) * dt;
   height += verticalSpeed * dt;
 }
@@ -596,6 +610,7 @@ function updateRoom(room) {
     }
     if (!remotes.has(p.id))
       remotes.set(p.id, {
+        contact: {},
         model: game.kart(colors[p.slot - 1], p.body ?? 1),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
@@ -678,7 +693,7 @@ function connect() {
     speed = 0;
     direction = travel = verticalSpeed = 0;
     lateral = (slot - 2.5) * 1.9;
-    height = game.sample(0, lateral).z;
+    height = game.contacts(0, lateral, 0, localContact).height;
     groundType = null;
     for (const r of remotes.values()) {
       r.d = r.targetD = r.yaw = r.targetYaw = 0;

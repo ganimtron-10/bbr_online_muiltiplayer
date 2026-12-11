@@ -158,6 +158,24 @@ def vector(props, name, default):
     return [axes.get(axis, default) for axis in "XYZ"]
 
 
+def wheel_anchors(assets, suspension):
+    bones = [corner["WheelBone"] for corner in suspension["Corners"]]
+    model = assets.read("VuAnimatedModelAsset/" + suspension["Model Asset"])
+    names = ["root", *bones]
+    table = struct.pack("<I", len(names)) + b"".join(
+        struct.pack("<32s", name.encode()) for name in names
+    )
+    parents = model.index(table) + len(table)
+    if struct.unpack_from("<5i", model, parents) != (-1, 0, 0, 0, 0):
+        raise ValueError("Unexpected buggy suspension bone hierarchy")
+    # Each bind transform has a translation, packed quaternion and scale.
+    transforms = parents + 4 * len(names)
+    return {
+        name: struct.unpack_from("<3f", model, transforms + (i + 1) * 32)
+        for i, name in enumerate(bones)
+    }
+
+
 def pickup_locations(assets, course, route):
     root = document(assets.read(f"VuProjectAsset/{course}_Race"))["RootEntity"]
     row = document(assets.read("VuTemplateAsset/Gameplay/Gameplay_Powerups"))[
@@ -410,6 +428,7 @@ def build_course(assets, course, out, playlist):
         bodies=bodies,
         body=body,
         wheel=wheel,
+        wheelAnchors=wheel_anchors(assets, buggy["Suspension"]),
     )
     file = out / ("beach.json" if course == "BeachA" else course + ".json")
     file.write_text(json.dumps(bundle, separators=(",", ":"), allow_nan=False))
