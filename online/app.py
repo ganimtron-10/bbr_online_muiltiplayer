@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import os
 import re
@@ -50,6 +51,8 @@ class Room:
     course: str = "BeachA"
     racing: bool = False
     boosts: bool = True
+    oil_enabled: bool = False
+    slicks: dict[int, tuple[str, float, float]] = field(default_factory=dict)
     collected: set[tuple[int, int]] = field(default_factory=set)
     laps: int = 1
     started_at: float = 0
@@ -237,6 +240,7 @@ def host_join(data):
     room.course = course
     room.host_body = body_choice(data, course)
     room.boosts = data.get("boosts", True) is True
+    room.oil_enabled = room.boosts and data.get("oil") is True and "oil" in courses[course]
     room.browser = data.get("browser") is True
     room.laps = laps
     room.remote_limit = limit
@@ -308,15 +312,16 @@ def start_race():
         room.finish_count = 0
         room.finished.clear()
         room.collected.clear()
+        room.slicks.clear()
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
             clients[sid].update(lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
-                                boostHeld=False, boostUntil=0)
-        socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts}, to=room.code)
+                                item=None, boostUntil=0)
+        socketio.emit("race:go", {"laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled}, to=room.code)
         emit_room(room)
 
 
-def collect_boost(room, client, distance, lateral):
+def collect_item(room, client, distance, lateral):
     course = courses[room.course]
     start = client["distance"]
     lap = int(start // course["length"])
@@ -328,23 +333,53 @@ def collect_boost(room, client, distance, lateral):
             fraction = min(1, max(0, (mark - start) / max(.001, distance-start)))
             crossing = client["lateral"] + fraction * (lateral-client["lateral"])
             if abs(across-crossing) <= 2:
-                client["boostHeld"] = True
+                client["item"] = "oil" if room.oil_enabled and index % 2 else "boost"
                 room.collected.add((current, index))
-                socketio.emit("race:pickup", [request.sid, current, index], to=room.code)
+                client["itemSerial"] = len(room.collected)
+                socketio.emit("race:pickup", [request.sid, current, index, client["item"]], to=room.code)
                 return
 
 
+@socketio.on("race:use")
 @socketio.on("race:boost")
 @synchronized
-def use_boost():
+def use_item():
     client = clients.get(request.sid, {})
     room = rooms.get(client.get("roomCode"))
     now = time.monotonic()
     if (room and room.racing and room.boosts and request.sid not in room.finished
-            and client.get("boostHeld") and now >= client["boostUntil"]):
+            and client.get("item") and now >= client["boostUntil"]):
+        item = client["item"]
+        client["item"] = None
+        if item == "oil":
+            along = (client["distance"] - 3) % courses[room.course]["length"]
+            slick_id = client["itemSerial"]
+            room.slicks[slick_id] = (request.sid, along, client["lateral"])
+            socketio.emit("race:oil-drop", [request.sid, slick_id, along, client["lateral"]], to=room.code)
+            return
         duration = courses[room.course]["boostSeconds"]
-        client.update(boostHeld=False, boostUntil=now+duration)
+        client["boostUntil"] = now + duration
         socketio.emit("race:boost", [request.sid, duration], to=room.code)
+
+
+def hit_oil(room, client, distance, lateral):
+    course = courses[room.course]
+    length = course["length"]
+    oil = course["oil"]
+    start = client["distance"]
+    for slick_id, (owner, along, across) in room.slicks.items():
+        if owner == request.sid:
+            continue
+        lap = math.ceil((start - oil["length"] / 2 - along) / length)
+        crossing = along + lap * length
+        if crossing > distance + oil["length"] / 2:
+            continue
+        fraction = min(1, max(0, (crossing - start) / max(.001, distance - start)))
+        lane = client["lateral"] + fraction * (lateral - client["lateral"])
+        if abs(across - lane) <= oil["width"] / 2:
+            del room.slicks[slick_id]
+            socketio.emit("race:oil-hit", [request.sid, slick_id, oil["duration"]], to=room.code)
+            return
 
 
 @socketio.on("race:position")
@@ -367,8 +402,10 @@ def race_position(data):
     speed_limit = 60 if client["lastPosition"] < client["boostUntil"] else 45
     if delta < 0.065 or progress < 0 or progress > delta * speed_limit + 3:
         return
-    if lift <= 2 and room.boosts and not client["boostHeld"] and now >= client["boostUntil"]:
-        collect_boost(room, client, data[0], data[1])
+    if lift <= 2 and room.boosts and not client["item"] and now >= client["boostUntil"]:
+        collect_item(room, client, data[0], data[1])
+    if lift <= 0.15 and room.slicks:
+        hit_oil(room, client, data[0], data[1])
     client["lateral"] = data[1]
     client["distance"] = data[0]
     client["lastPosition"] = now

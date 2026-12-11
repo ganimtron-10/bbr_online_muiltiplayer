@@ -8,11 +8,12 @@
 <label>Buggy body <select id="body">{% for stage in range(1, courses[course].get("bodyCount", 1) + 1) %}<option value="{{stage}}">Stage {{stage}}</option>{% endfor %}</select></label>
 {% if host %}<label>Circuit <select id="course">{% for key, item in courses.items() %}<option value="{{key}}" {% if key==course %}selected{% endif %}>{{item.name}}</option>{% endfor %}</select></label><label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>
 <label>Seats <select id="seats">{% for n in range(1,max_guests+1) %}<option value="{{n}}" {% if n==max_guests %}selected{% endif %}>{{n+1}}</option>{% endfor %}</select></label>
-<label><input id="boosts" type="checkbox" checked> Speed pickups</label>
+<label><input id="boosts" type="checkbox" checked> Power-up pickups</label>
+<label><input id="oil" type="checkbox"> Include oil slicks</label>
 <label><input id="listed" type="checkbox"> Public room</label>{% endif %}
 <button id="join" disabled>{{'Create room' if host else 'Join race'}}</button>
 <button id="start" hidden>Start race</button><button id="invite" hidden>Copy invite</button>
-<p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works. Drive through a gold pickup, then tap Boost or press E.</p>
+<p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works. Collect gold boosts or purple oil pickups, then press E or tap the item to use it.</p>
 <a href="/">Back to rooms</a></section>
 <footer id="touch" hidden><div><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div><div><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button></div></footer>
 <script src="/static/socket.io.min.js"></script><script type="module" src="/static/circuit.js"></script></body></html>

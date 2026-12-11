@@ -170,8 +170,37 @@ class LobbyTests(unittest.TestCase):
             driver = server.clients[next(iter(room.players))]
             driver["lastPosition"] -= 4
             guest.emit("race:position", [110, 0])
-            self.assertTrue(driver["boostHeld"])
+            self.assertTrue(driver["item"])
             self.assertEqual(room.collected, {(0, 0), (1, 0)})
+
+    def test_oil_slick_affects_one_grounded_opponent(self):
+        circuit = {"name": "Test", "file": "test.json", "length": 100,
+                   "pickups": [[8, 20], [10, 0]], "boostSeconds": 3,
+                   "oil": {"width": 4, "length": 4, "duration": 5}}
+        with patch.dict(server.courses, {"TEST": circuit}):
+            host = self.host("OIL", browser=True, course="TEST", oil=True, laps=2)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "OIL", "browser": True, "course": "TEST"})
+            host.emit("race:start")
+            room = server.rooms["OIL"]
+            driver = server.clients[room.host_id]
+            rival = server.clients[next(iter(room.players))]
+            driver["lastPosition"] -= 4
+            host.emit("race:position", [10, 0])
+            self.assertEqual(driver["item"], "oil")
+            host.emit("race:use")
+            host.emit("race:use")
+            self.assertEqual(room.slicks, {1: (room.host_id, 7, 0)})
+            driver["lastPosition"] -= 5
+            host.emit("race:position", [107, 0])
+            rival["lastPosition"] -= 4
+            guest.emit("race:position", [10, 0, 0, 2])
+            self.assertEqual(len(room.slicks), 1)
+            rival["lastPosition"] -= 5
+            guest.emit("race:position", [110, 0])
+            hits = [e for e in guest.get_received() if e["name"] == "race:oil-hit"]
+            self.assertEqual([e["args"][0] for e in hits], [[next(iter(room.players)), 1, 5]])
+            self.assertFalse(room.slicks)
 
     def test_unknown_course_is_rejected_before_room_creation(self):
         self.assertEqual(self.http.get("/circuit/new?course=missing").status_code, 404)

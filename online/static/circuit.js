@@ -54,7 +54,9 @@ let socket,
   racing = false,
   frame = 0;
 let pickupMode = false,
-  boostHeld = false,
+  heldItem = null,
+  oilMode = false,
+  oilyUntil = 0,
   boostUntil = 0;
 const collected = new Set();
 const localContact = {};
@@ -369,16 +371,18 @@ async function loadGame() {
   }
   const markerMesh = new T.InstancedMesh(
     new T.OctahedronGeometry(1.2),
-    new T.MeshBasicMaterial({ color: 0xffc236 }),
+    new T.MeshBasicMaterial(),
     (course.pickups ?? []).length,
   );
   scene.add(markerMesh);
+  const boostColor = new T.Color(0xffc236), oilColor = new T.Color(0xb789ff);
   let markerLap = -1;
   function refreshMarkers(lap) {
     let count = 0;
     for (const [index, [d, l]] of (course.pickups ?? []).entries()) {
       if (collected.has(lap + ":" + index)) continue;
       const p = sample(d, l);
+      markerMesh.setColorAt(count, oilMode && index % 2 ? oilColor : boostColor);
       markerMesh.setMatrixAt(
         count++,
         new T.Matrix4().makeTranslation(p.x, p.y, p.z + 1.55),
@@ -386,8 +390,41 @@ async function loadGame() {
     }
     markerMesh.count = count;
     markerMesh.instanceMatrix.needsUpdate = true;
+    if (markerMesh.instanceColor) markerMesh.instanceColor.needsUpdate = true;
     markerMesh.computeBoundingSphere();
     markerLap = lap;
+  }
+  const slicks = new Map();
+  let slickMaterial;
+  function addSlick(id, along, across) {
+    if (!slickMaterial) slickMaterial = new T.MeshBasicMaterial({
+      map: loader.load(base + "oil.webp"), transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, side: T.DoubleSide,
+    });
+    const points = [];
+    for (const forward of [-0.5, 0.5]) {
+      for (const side of [-0.5, 0.5]) {
+        const p = sample(along + forward * course.oil.length, across + side * course.oil.width);
+        points.push(p.x, p.y, p.z + 0.08);
+      }
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(points, 3));
+    geo.setAttribute("uv", new T.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
+    geo.setIndex([0, 2, 1, 1, 2, 3]);
+    const decal = new T.Mesh(geo, slickMaterial);
+    scene.add(decal);
+    slicks.set(id, decal);
+  }
+  function removeSlick(id) {
+    const decal = slicks.get(id);
+    if (!decal) return;
+    scene.remove(decal);
+    decal.geometry.dispose();
+    slicks.delete(id);
+  }
+  function clearSlicks() {
+    for (const id of slicks.keys()) removeSlick(id);
   }
   function removeKart(group) {
     scene.remove(group);
@@ -488,6 +525,7 @@ async function loadGame() {
       return mem.getFloat32(16, true);
     },
     boost: course.boost,
+    oil: course.oil, addSlick, removeSlick, clearSlicks,
     refreshMarkers,
     handling: course.handling,
     playlist: course.playlist ?? [],
@@ -495,7 +533,12 @@ async function loadGame() {
 }
 
 function drive(dt) {
-  const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  let side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  const remainingOil = (oilyUntil - performance.now()) / 1000;
+  if (remainingOil > 0) {
+    const phase = Math.floor((game.oil.duration - remainingOil) / game.oil.interval);
+    side = side * game.oil.steering + (phase % 2 ? -1 : 1) * game.oil.error;
+  }
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
@@ -575,7 +618,8 @@ function tick(now) {
           Math.round(speed * 3.6) +
           " km/h" +
           (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
-          (now < boostUntil ? " · Boost" : "");
+          (now < boostUntil ? " · Boost" : "") +
+          (now < oilyUntil ? " · Oily tires" : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
   if (now - lastDraw >= 1000 / 30 - 1) {
@@ -586,8 +630,10 @@ function tick(now) {
 }
 function stop() {
   $("boost").hidden = true;
-  boostHeld = false;
+  heldItem = null;
   boostUntil = 0;
+  oilyUntil = 0;
+  game.clearSlicks();
   stopMusic();
   motor.stop();
   $("engine-sound").hidden = true;
@@ -665,6 +711,7 @@ function connect() {
     if (host)
       Object.assign(data, {
         boosts: $("boosts").checked,
+        oil: $("oil").checked,
         remoteLimit: Number($("seats").value),
         listed: $("listed").checked,
         laps: Number($("laps").value),
@@ -688,9 +735,12 @@ function connect() {
   socket.on("race:go", (data) => {
     results.clear();
     collected.clear();
-    boostHeld = false;
+    heldItem = null;
     boostUntil = 0;
     pickupMode = !!data.boosts;
+    oilMode = !!data.oil;
+    oilyUntil = 0;
+    game.clearSlicks();
     $("boost").hidden = true;
     game.refreshMarkers(0);
     $("music").hidden = !game.playlist.length;
@@ -715,21 +765,33 @@ function connect() {
     racing = true;
     frame = requestAnimationFrame(tick);
   });
-  socket.on("race:pickup", ([id, lap, index]) => {
+  socket.on("race:pickup", ([id, lap, index, item = "boost"]) => {
     collected.add(lap + ":" + index);
     game.refreshMarkers(Math.floor(distance / game.length));
     if (id === socket.id) {
-      boostHeld = true;
+      heldItem = item;
+      $("boost").textContent = item === "oil" ? "Drop oil (E)" : "Boost (E)";
       $("boost").hidden = false;
     }
   });
   socket.on("race:boost", ([id, seconds]) => {
     if (id === socket.id) {
-      boostHeld = false;
+      heldItem = null;
       $("boost").hidden = true;
       boostUntil = performance.now() + seconds * 1000;
       speed += game.boost.Speed * 0.44704 * game.boost.InstantRatio;
     }
+  });
+  socket.on("race:oil-drop", ([owner, id, along, across]) => {
+    game.addSlick(id, along, across);
+    if (owner === socket.id) {
+      heldItem = null;
+      $("boost").hidden = true;
+    }
+  });
+  socket.on("race:oil-hit", ([driver, id, seconds]) => {
+    game.removeSlick(id);
+    if (driver === socket.id) oilyUntil = performance.now() + seconds * 1000;
   });
   socket.on("race:position", ([id, d, l, yaw = 0, lift = 0]) => {
     const r = remotes.get(id);
@@ -768,19 +830,20 @@ function connect() {
     message("Disconnected. Rejoin to race.");
   });
 }
+if (host) $("boosts").onchange = () => { $("oil").disabled = !$("boosts").checked; };
 if (host)
   $("course").onchange = (event) => {
     const url = new URL(location.href);
     url.searchParams.set("course", event.target.value);
     location.assign(url);
   };
-function activateBoost() {
-  if (racing && boostHeld && distance < laps * game.length)
-    socket.emit("race:boost");
+function activateItem() {
+  if (racing && heldItem && distance < laps * game.length)
+    socket.emit("race:use");
 }
-$("boost").onclick = activateBoost;
+$("boost").onclick = activateItem;
 addEventListener("keydown", (e) => {
-  if (!e.repeat && e.code === "KeyE") activateBoost();
+  if (!e.repeat && e.code === "KeyE") activateItem();
 });
 $("join").onclick = connect;
 $("start").onclick = () => socket.emit("race:start");

@@ -401,7 +401,15 @@ def build_course(assets, course, out, playlist):
         textures[material.lower()] = filename
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     pickups = pickup_locations(assets, course, route)
-    effect = document(assets.read("VuDBAsset/CarEffectDB"))["Boost"]
+    effects = document(assets.read("VuDBAsset/CarEffectDB"))
+    effect = effects["Boost"]
+    slick = effects["OilSlick"]["OilSlickData"]
+    victim = effects[slick["CarEffect"]]
+    oil = {
+        "width": slick["Size"]["X"], "length": slick["Size"]["Y"],
+        "duration": victim["Duration"], "steering": victim["SteeringFactor"],
+        "interval": victim["SteeringErrorInterval"], "error": victim["SteeringErrorAmount"],
+    }
     boost = {key: effect[key] for key in ("Power", "Duration", "InstantRatio", "Speed")}
     heights, materials = road_surface.profile(route)
     material_ids = {entry["Name"]: index for index, entry in enumerate(surfaces)}
@@ -413,6 +421,7 @@ def build_course(assets, course, out, playlist):
         surfaceTypes=[{"name": entry["Name"], "friction": entry["Friction"]} for entry in surfaces],
         pickups=pickups,
         boost=boost,
+        oil=oil,
         environment=environment,
         playlist=playlist,
         handling={
@@ -449,6 +458,7 @@ def build_course(assets, course, out, playlist):
         "bodyCount": len(bodies),
         "pickups": pickups,
         "boostSeconds": boost["Duration"],
+        "oil": oil,
         "length": sum(
             math.dist(a[:3], b[:3]) for a, b in zip(route, route[1:] + route[:1])
         ),
@@ -467,6 +477,12 @@ def prepare(apk, out):
     out.mkdir(parents=True, exist_ok=True)
     event = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Engine"]["Audio"]["Run"]
     extract_engine(assets, sound_library, out, event)
+    texture = assets.read("VuTextureAsset/Pfx/OilSlick")
+    width, height = struct.unpack_from("<II", texture, 46)
+    if struct.unpack_from("<I", texture, 33)[0] != 0x83F3:
+        raise ValueError("Unexpected oil slick texture format")
+    rgba = texture2ddecoder.decode_bc3(texture[70:], width, height)
+    Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").save(out / "oil.webp", quality=85)
     playlist = []
     for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
         stream = track["Stream"]
