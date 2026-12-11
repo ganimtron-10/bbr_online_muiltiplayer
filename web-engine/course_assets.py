@@ -1,0 +1,312 @@
+"""Prepare the original BeachA route and low-detail model geometry for local play."""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import lzma
+from pathlib import Path
+import struct
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+from PIL import Image
+import texture2ddecoder
+
+from compile_engine import compile_apk
+
+APK_HASH = "0777b6e2961f21ef286a13a475ad1744caee7b48f2ddb9574ed0dce1d1ea8541"
+THREE_HASH = "3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6"
+
+
+class Archive:
+    def __init__(self, data):
+        self.data = data
+        offset, count = struct.unpack_from("<II", data, 8)
+        self.files = {}
+        for _ in range(count):
+            end = data.index(0, offset)
+            self.files[data[offset:end].decode()] = struct.unpack_from(
+                "<5I", data, end + 1
+            )
+            offset = end + 21
+
+    def read(self, name):
+        offset, size, stored, _, flags = self.files[name]
+        data = self.data[offset : offset + stored]
+        if flags >> 16 == 2:
+            decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+            data = decoder.decompress(
+                data[:5] + struct.pack("<Q", size) + data[5:], max_length=size
+            )
+        if len(data) != size:
+            raise ValueError(f"Unexpected asset size for {name}")
+        return data
+
+
+def document(data):
+    (size,) = struct.unpack_from("<I", data)
+    if data[4:12] != b"VUJB\0\0\0\1":
+        raise ValueError("Unsupported course document")
+    stream = io.BytesIO(data[12 : 4 + size])
+
+    def integer():
+        return struct.unpack(">I", stream.read(4))[0]
+
+    def string():
+        return stream.read(integer()).decode()
+
+    def value():
+        kind = integer()
+        if kind == 0:
+            return None
+        if kind == 1:
+            return struct.unpack(">i", stream.read(4))[0]
+        if kind == 2:
+            return struct.unpack(">f", stream.read(4))[0]
+        if kind == 3:
+            return bool(stream.read(1)[0])
+        if kind == 4:
+            return string()
+        if kind == 5:
+            return [value() for _ in range(integer())]
+        if kind == 6:
+            return {string(): value() for _ in range(integer())}
+        raise ValueError(f"Unsupported course field {kind}")
+
+    result = value()
+    if stream.read(1):
+        raise ValueError("Unexpected trailing document data")
+    return result
+
+
+def mesh(data):
+    stream = io.BytesIO(data)
+
+    def integer():
+        return struct.unpack("<I", stream.read(4))[0]
+
+    def name():
+        pos = stream.tell()
+        end = data.index(0, pos)
+        stream.seek(end + 1)
+        return data[pos:end].decode()
+
+    materials = [name() for _ in range(integer())]
+    if integer() != 1:
+        raise ValueError("Expected a single-shape model")
+    name()
+    groups = []
+    for _ in range(integer()):
+        groups.append(struct.unpack("<6I", stream.read(24)))
+        stream.read(32)
+    stream.read(32)
+    buffers = []
+    for _ in range(integer()):
+        stride, length = integer(), integer()
+        vertices = stream.read(length)
+        positions = [
+            round(v, 4)
+            for i in range(0, length, stride)
+            for v in struct.unpack_from("<3f", vertices, i)
+        ]
+        count = integer()
+        indices = struct.unpack(f"<{count}H", stream.read(count * 2))
+        uv = (
+            [
+                round(v, 5)
+                for i in range(0, length, stride)
+                for v in struct.unpack_from("<2f", vertices, i + 16)
+            ]
+            if stride >= 24
+            else []
+        )
+        buffers.append((positions, indices, uv))
+    parts = []
+    for buf, material, low, high, first, triangles in groups:
+        positions, indices, uv = buffers[buf]
+        section = indices[first : first + triangles * 3]
+        if len(section) != triangles * 3 or min(section) < low or max(section) > high:
+            raise ValueError("Invalid triangle range")
+        parts.append(
+            dict(
+                material=materials[material],
+                positions=positions[3 * low : 3 * (high + 1)],
+                uv=uv[2 * low : 2 * (high + 1)],
+                indices=[index - low for index in section],
+            )
+        )
+    return parts
+
+
+def vector(props, name, default):
+    axes = props.get(name, {})
+    return [axes.get(axis, default) for axis in "XYZ"]
+
+
+def prepare(apk, out):
+    with apk.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != APK_HASH:
+        raise ValueError("Expected the original 1.2.22 (126) APK")
+    with ZipFile(apk) as package:
+        assets = Archive(package.read("assets/Assets.apf"))
+    root = document(assets.read("VuTemplateAsset/Levels/BeachA"))["RootEntity"]
+    body = "Car/Buggy/Buggy_A_lod1"
+    wheel = "Car/Buggy/Buggy_Wheel_lod1"
+    models = {
+        name: mesh(assets.read("VuStaticModelAsset/" + name)) for name in (body, wheel)
+    }
+    waypoints = {}
+    scenery = []
+    template_models = {}
+
+    def load_model(draw):
+        model = draw.get("LOD 1 Model Asset") or draw.get("Model Asset")
+        key = "VuStaticModelAsset/" + (model or "")
+        if key not in assets.files:
+            return None
+        if model not in models:
+            try:
+                models[model] = mesh(assets.read(key))
+            except ValueError:
+                return None
+        return model
+
+    def visit(node, ancestors):
+        data = node["data"]
+        components = data.get("Components", {})
+        props = components.get("VuTransformComponent", {}).get("Properties", {})
+        pose = [
+            vector(props, "Position", 0),
+            vector(props, "Rotation", 0),
+            vector(props, "Scale", 1),
+        ]
+        chain = ancestors + [pose] if props else ancestors
+        kind = node["type"]
+        if kind == "VuAiWaypointEntity":
+            refs = components["VuScriptComponent"].get("Refs", {})
+            if data.get("Properties", {}).get("Start"):
+                starts.append(node["name"])
+            if ancestors:
+                raise ValueError("Waypoint parent transform needs composition")
+            waypoints[node["name"]] = (
+                pose[0],
+                pose[2][0],
+                refs.get("NextPrimary", "").split("/")[-1],
+            )
+        if kind.startswith(("#Plant/", "#Building/", "#Env/", "#Prop/")):
+            if kind not in template_models:
+                template = document(assets.read("VuTemplateAsset/" + kind[1:]))[
+                    "RootEntity"
+                ]["data"]
+                draw = (
+                    template.get("Components", {})
+                    .get("Vu3dDrawStaticModelComponent", {})
+                    .get("Properties", {})
+                )
+                template_models[kind] = load_model(draw)
+            if template_models[kind]:
+                scenery.append([template_models[kind], chain])
+        if kind.startswith("#Tile/"):
+            tile = document(assets.read("VuTemplateAsset/" + kind[1:]))
+            visit(tile["RootEntity"], chain)
+        draw = components.get("Vu3dDrawStaticModelComponent", {}).get("Properties", {})
+        if draw:
+            model = load_model(draw)
+            if model:
+                scenery.append([model, chain])
+        children = data.get("ChildEntities", [])
+        if isinstance(children, list):
+            for child in children:
+                visit(child, chain)
+
+    starts = []
+    visit(root, [])
+    (start,) = starts
+    route = []
+    seen = set()
+    current = start
+    while current not in seen:
+        seen.add(current)
+        position, width, current = waypoints[current]
+        route.append([*position, width])
+    if current != start or len(route) < 3:
+        raise ValueError("Primary route did not close at the starting grid")
+    out.mkdir(parents=True, exist_ok=True)
+    textures = {}
+    for material in sorted(
+        {part["material"] for pieces in models.values() for part in pieces}
+    ):
+        key = "VuMaterialAsset/" + material
+        if key not in assets.files:
+            continue
+        shader = assets.read(key)
+        tag = b"DiffuseTexture\0"
+        i = shader.rfind(tag)
+        if i < 0:
+            continue
+        asset = (
+            shader[i + len(tag) + 4 :]
+            .split(b"\0", 1)[0]
+            .decode("ascii", errors="replace")
+        )
+        key = "VuTextureAsset/" + asset
+        if key not in assets.files:
+            continue
+        texture = assets.read(key)
+        if len(texture) < 70 or struct.unpack_from("<I", texture, 33)[0] != 0x8D64:
+            continue
+        width, height = struct.unpack_from("<II", texture, 46)
+        size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+        if not (0 < width <= 4096 and 0 < height <= 4096 and 70 + size <= len(texture)):
+            continue
+        rgba = texture2ddecoder.decode_etc1(texture[70 : 70 + size], width, height)
+        image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
+            "RGB"
+        )
+        image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
+        image.save(out / filename, quality=82)
+        textures[material.lower()] = filename
+    bundle = dict(
+        textures=textures,
+        route=route,
+        models=models,
+        scenery=scenery,
+        body=body,
+        wheel=wheel,
+    )
+    (out / "beach.json").write_text(
+        json.dumps(bundle, separators=(",", ":"), allow_nan=False)
+    )
+    compile_apk(apk, out / "engine.wasm")
+    three = out / "three.module.min.js"
+    if (
+        not three.exists()
+        or hashlib.sha256(three.read_bytes()).hexdigest() != THREE_HASH
+    ):
+        with urlopen(
+            "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.min.js",
+            timeout=30,
+        ) as res:
+            code = res.read()
+        if hashlib.sha256(code).hexdigest() != THREE_HASH:
+            raise ValueError("Three.js dependency checksum mismatch")
+        three.write_bytes(code)
+    for file in (out / "beach.json", three):
+        file.with_suffix(file.suffix + ".gz").write_bytes(
+            gzip.compress(file.read_bytes(), compresslevel=6, mtime=0)
+        )
+    print(
+        f"{len(route)} primary sectors, {len(models)} models, {len(scenery)} scenery placements"
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apk", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    prepare(args.apk, args.output)

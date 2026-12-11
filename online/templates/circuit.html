@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BeachA · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css"></head>
+<body data-room="{{room}}" data-host="{{1 if host else 0}}">
+<canvas id="view" aria-label="BeachA racing circuit"></canvas>
+<header><strong>BeachA</strong><span id="hud">Loading circuit…</span></header>
+<section id="panel"><h1>BeachA</h1><p>Room <b>{{room}}</b></p>
+<label>Driver <input id="name" maxlength="24" value="{{'Host' if host else 'Player'}}"></label>
+{% if host %}<label>Laps <select id="laps"><option>1</option><option>2</option><option>3</option></select></label>
+<label>Seats <select id="seats">{% for n in range(1,max_guests+1) %}<option value="{{n}}" {% if n==max_guests %}selected{% endif %}>{{n+1}}</option>{% endfor %}</select></label>
+<label><input id="listed" type="checkbox"> Public room</label>{% endif %}
+<button id="join" disabled>{{'Create room' if host else 'Join race'}}</button>
+<button id="start" hidden>Start race</button><button id="invite" hidden>Copy invite</button>
+<p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works.</p>
+<a href="/">Back to rooms</a></section>
+<footer id="touch" hidden><div><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div><div><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button></div></footer>
+<script src="/static/socket.io.min.js"></script><script type="module" src="/static/circuit.js"></script></body></html>

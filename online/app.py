@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import os
 import re
 from functools import wraps
@@ -9,7 +10,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from flask import Flask, jsonify, redirect, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, url_for
 from flask_socketio import SocketIO, close_room, emit, join_room
 
 
@@ -38,6 +39,12 @@ class Room:
     code: str
     host_id: str | None = None
     host_name: str = "Host"
+    browser: bool = False
+    racing: bool = False
+    laps: int = 1
+    started_at: float = 0
+    finish_count: int = 0
+    finished: set[str] = field(default_factory=set)
     listed: bool = False
     remote_limit: int = MAX_REMOTE_PLAYERS
     players: dict[str, Player] = field(default_factory=dict)
@@ -76,6 +83,9 @@ def public_room(room: Room) -> dict[str, object]:
         "code": room.code,
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
+        "hostId": room.host_id,
+        "racing": room.racing,
+        "laps": room.laps,
         "players": [
             {
                 "id": player.id,
@@ -110,18 +120,19 @@ def origin_url() -> str:
 @synchronized
 def index():
     available = sorted(
-        (room for room in rooms.values() if room.listed and room.host_id and first_open_slot(room)),
+        (room for room in rooms.values() if room.listed and room.host_id and not room.racing and first_open_slot(room)),
         key=lambda room: room.created_at,
     )
-    return render_template("lobby.html", available=available)
+    return render_template("lobby.html", available=available, prepared=(Path(app.static_folder) / "local-game/beach.json").is_file())
 
 
 @app.get("/join")
+@synchronized
 def join_by_code():
     code = request.args.get("code", "").strip().upper()
     if not ROOM_CODE.fullmatch(code):
         return "Enter a valid room code.", 400
-    return redirect(url_for("play", room=code))
+    return redirect(url_for("browser_race" if rooms.get(code) and rooms[code].browser else "play", room=code))
 
 
 @app.get("/create")
@@ -137,6 +148,32 @@ def host(room: str):
 @app.get("/play/<room>")
 def play(room: str):
     return render_template("player.html", room_code=room.upper(), public_url=PUBLIC_URL)
+
+
+@app.get("/static/local-game/<asset>")
+def game_asset(asset):
+    folder = Path(app.static_folder) / "local-game"
+    types = {"beach.json": "application/json", "three.module.min.js": "text/javascript"}
+    if asset not in types:
+        return send_from_directory(folder, asset)
+    packed = asset + ".gz"
+    use_gzip = request.accept_encodings["gzip"] > 0 and (folder / packed).is_file()
+    response = send_from_directory(folder, packed if use_gzip else asset, mimetype=types[asset])
+    response.vary.add("Accept-Encoding")
+    if use_gzip:
+        response.headers["Content-Encoding"] = "gzip"
+    return response
+
+
+@app.get("/circuit/new")
+def new_browser_race():
+    return redirect(url_for("browser_race", room=make_room_code(), host=1))
+
+
+@app.get("/circuit/room/<room>")
+def browser_race(room):
+    return render_template("circuit.html", room=room.upper(), host=request.args.get("host") == "1",
+                           max_guests=MAX_REMOTE_PLAYERS)
 
 
 @app.get("/health")
@@ -159,7 +196,13 @@ def host_join(data):
     if type(limit) is not int or not 1 <= limit <= MAX_REMOTE_PLAYERS:
         emit("error:message", "Invalid player limit.")
         return
+    laps = data.get("laps", 1)
+    if type(laps) is not int or laps not in (1, 2, 3):
+        emit("error:message", "Select one to three laps.")
+        return
     room = room_state(code)
+    room.browser = data.get("browser") is True
+    room.laps = laps
     room.remote_limit = limit
     room.listed = data.get("listed") is True
 
@@ -172,7 +215,7 @@ def host_join(data):
         "host:joined",
         {
             "room": public_room(room),
-            "playUrl": f"{origin_url()}/play/{code}",
+            "playUrl": origin_url() + url_for("browser_race" if room.browser else "play", room=code),
         },
     )
     emit_room(room)
@@ -188,6 +231,9 @@ def player_join(data):
         emit("join:rejected", "No host is waiting in that room.")
         return
 
+    if room.racing or room.browser != (data.get("browser") is True):
+        emit("join:rejected", "Race in progress or incompatible client.")
+        return
     if sid in clients:
         emit("join:rejected", "Already joined a room.")
         return
@@ -210,6 +256,60 @@ def player_join(data):
     emit("player:joined", {"room": public_room(room), "player": player_payload})
     socketio.emit("player:joined", player_payload, to=room.host_id)
     emit_room(room)
+
+
+@socketio.on("race:start")
+@synchronized
+def start_race():
+    room = rooms.get(clients.get(request.sid, {}).get("roomCode"))
+    if room and room.browser and room.host_id == request.sid and not room.racing:
+        room.racing = True
+        room.started_at = time.monotonic() + 2
+        room.finish_count = 0
+        room.finished.clear()
+        for sid in (room.host_id, *room.players):
+            clients[sid]["distance"] = 0
+            clients[sid]["lastPosition"] = room.started_at
+        socketio.emit("race:go", {"laps": room.laps}, to=room.code)
+        emit_room(room)
+
+
+@socketio.on("race:position")
+@synchronized
+def race_position(data):
+    client = clients.get(request.sid, {})
+    room = rooms.get(client.get("roomCode"))
+    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) != 2:
+        return
+    if not all(type(v) in (int, float) and -100000 <= v <= 100000 for v in data):
+        return
+    now = time.monotonic()
+    delta = now - client["lastPosition"]
+    progress = data[0] - client["distance"]
+    if delta < 0.065 or progress < 0 or progress > delta * 45 + 3:
+        return
+    client["distance"] = data[0]
+    client["lastPosition"] = now
+    socketio.emit("race:position", [request.sid, *data], to=room.code, skip_sid=request.sid)
+
+
+def check_finish(room):
+    if room.racing and room.finished.issuperset({room.host_id, *room.players}):
+        room.racing = False
+        emit_room(room)
+
+
+@socketio.on("race:finish")
+@synchronized
+def finish_race():
+    room = rooms.get(clients.get(request.sid, {}).get("roomCode"))
+    # The verified BeachA primary route measures 2,258.95 metres.
+    if (room and room.racing and request.sid not in room.finished
+            and clients[request.sid].get("distance", 0) >= room.laps * 2258.95 - 15):
+        room.finished.add(request.sid)
+        room.finish_count += 1
+        socketio.emit("race:finish", [request.sid, room.finish_count], to=room.code)
+        check_finish(room)
 
 
 @socketio.on("signal:to-host")
@@ -264,6 +364,8 @@ def disconnect():
 
     if client.get("role") == "player":
         player = room.players.pop(sid, None)
+        room.finished.discard(sid)
+        check_finish(room)
         if room.host_id and player:
             socketio.emit(
                 "player:left",
@@ -278,4 +380,4 @@ def disconnect():
 
 if __name__ == "__main__":
     print(f"BBR Flask online server listening on http://0.0.0.0:{PORT}")
-    socketio.run(app, host="0.0.0.0", port=PORT, allow_unsafe_werkzeug=True)
+    socketio.run(app, host=os.environ.get("HOST", "0.0.0.0"), port=PORT, allow_unsafe_werkzeug=True)

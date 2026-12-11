@@ -1,0 +1,554 @@
+const $ = (id) => document.getElementById(id);
+const host = document.body.dataset.host === "1";
+const roomCode = document.body.dataset.room;
+const keys = new Set();
+const colors = [0xf05c3e, 0x42a9df, 0xfbd05a, 0x9dc868];
+const remotes = new Map();
+const results = new Map();
+let socket,
+  game,
+  invite,
+  joined = false,
+  racing = false,
+  frame = 0;
+let distance = 0,
+  lateral = 0,
+  speed = 0,
+  slide = 0,
+  laps = 1,
+  slot = 1;
+let last = 0,
+  accumulator = 0,
+  lastSend = 0,
+  goAt = 0,
+  lastDraw = 0;
+
+function status(text) {
+  $("status").textContent = text;
+}
+function message(error) {
+  $("panel").hidden = false;
+  status(error.message || String(error));
+}
+
+async function loadGame() {
+  const base = "/static/local-game/";
+  const [T, courseResponse, engineResponse] = await Promise.all([
+    import(base + "three.module.min.js"),
+    fetch(base + "beach.json"),
+    fetch(base + "engine.wasm"),
+  ]);
+  if (!courseResponse.ok || !engineResponse.ok)
+    throw Error("Prepare the game assets on the host first.");
+  const course = await courseResponse.json();
+  const { instance } = await WebAssembly.instantiate(
+    await engineResponse.arrayBuffer(),
+  );
+  const engine = instance.exports;
+  const mem = new DataView(engine.memory.buffer);
+  const bits = new DataView(new ArrayBuffer(4));
+  const renderer = new T.WebGLRenderer({
+    canvas: $("view"),
+    antialias: false,
+    powerPreference: "low-power",
+  });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x9fd7da);
+  scene.fog = new T.FogExp2(0x9fd7da, 0.0045);
+  const camera = new T.PerspectiveCamera(63, 1, 0.15, 420);
+  camera.up.set(0, 0, 1);
+  scene.add(new T.HemisphereLight(0xfff4dd, 0x829a89, 2.4));
+  const sun = new T.DirectionalLight(0xffedc8, 2);
+  sun.position.set(-50, -20, 90);
+  scene.add(sun);
+  const segments = [];
+  let length = 0;
+  course.route.forEach(([x, y, z, width], i) => {
+    const next = course.route[(i + 1) % course.route.length];
+    const dx = next[0] - x,
+      dy = next[1] - y;
+    const len = Math.hypot(dx, dy, next[2] - z);
+    const ptr = 1024 + i * 192;
+    [x, y, z].forEach((v, j) => mem.setFloat32(ptr + 128 + 4 * j, v, true));
+    next
+      .slice(0, 3)
+      .forEach((v, j) => mem.setFloat32(ptr + 144 + 4 * j, v, true));
+    segments.push({
+      start: length,
+      len,
+      ptr,
+      angle: Math.atan2(dy, dx),
+      width,
+    });
+    length += len;
+  });
+  const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  function sample(d, offset = 0) {
+    const pos = ((d % length) + length) % length;
+    let i = segments.findIndex((s) => pos < s.start + s.len);
+    if (i < 0) i = 0;
+    const a = segments[i],
+      b = segments[(i + 1) % segments.length];
+    const prev = segments[(i + segments.length - 1) % segments.length];
+    const t = Math.max(0, Math.min(1, (pos - a.start) / a.len));
+    bits.setFloat32(0, t, true);
+    engine.pointAlongRacingLine(a.ptr, bits.getUint32(0, true), 0);
+    const angle =
+      a.angle +
+      (t - 1) * 0.5 * wrapAngle(a.angle - prev.angle) +
+      t * 0.5 * wrapAngle(b.angle - a.angle);
+    return {
+      x: mem.getFloat32(0, true) - Math.sin(angle) * offset,
+      y: mem.getFloat32(4, true) + Math.cos(angle) * offset,
+      z: mem.getFloat32(8, true),
+      angle,
+      width: a.width + t * (b.width - a.width),
+    };
+  }
+  const verts = [],
+    indices = [],
+    shoulder = [];
+  for (let i = 0; i <= segments.length; i++) {
+    const d = i === segments.length ? length : segments[i].start;
+    const width = sample(d).width;
+    for (const sign of [-1, 1]) {
+      const p = sample(d, sign * width);
+      verts.push(p.x, p.y, p.z);
+      const q = sample(d, sign * (width + 5));
+      shoulder.push(q.x, q.y, q.z - 0.4);
+    }
+    if (i) {
+      const k = i * 2;
+      indices.push(k - 2, k - 1, k, k - 1, k + 1, k);
+    }
+  }
+  function surface(points, color) {
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(points, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    scene.add(
+      new T.Mesh(geo, new T.MeshLambertMaterial({ color, side: T.DoubleSide })),
+    );
+  }
+  surface(verts, 0xeac184);
+  surface(shoulder, 0xc7a575);
+  const grid = sample(0),
+    stripeCount = 16;
+  const finish = new T.Group();
+  finish.rotation.z = grid.angle;
+  finish.position.set(grid.x, grid.y, grid.z + 0.09);
+  const dark = new T.MeshBasicMaterial({ color: 0x253337 }),
+    light = new T.MeshBasicMaterial({ color: 0xfff8d8 });
+  const square = new T.PlaneGeometry(1, (2 * grid.width) / stripeCount);
+  for (let row = 0; row < 2; row++)
+    for (let col = 0; col < stripeCount; col++) {
+      const tile = new T.Mesh(square, (col + row) % 2 ? dark : light);
+      tile.position.set(
+        row - 0.5,
+        ((col + 0.5) * 2 * grid.width) / stripeCount - grid.width,
+        0,
+      );
+      finish.add(tile);
+    }
+  scene.add(finish);
+  const sea = new T.Mesh(
+    new T.PlaneGeometry(4000, 4000),
+    new T.MeshBasicMaterial({ color: 0x42a8b5 }),
+  );
+  sea.position.z = Math.min(...course.route.map((p) => p[2])) - 2;
+  scene.add(sea);
+  const geometry = new Map();
+  function parts(model) {
+    if (!geometry.has(model))
+      geometry.set(
+        model,
+        course.models[model].map((part) => {
+          const geo = new T.BufferGeometry();
+          geo.setAttribute(
+            "position",
+            new T.Float32BufferAttribute(part.positions, 3),
+          );
+          if (part.uv.length)
+            geo.setAttribute("uv", new T.Float32BufferAttribute(part.uv, 2));
+          geo.setIndex(part.indices);
+          geo.computeVertexNormals();
+          return { geo, name: part.material.toLowerCase() };
+        }),
+      );
+    return geometry.get(model);
+  }
+  const textures = new Map();
+  const loader = new T.TextureLoader();
+  await Promise.all(
+    [...new Set(Object.values(course.textures))].map(async (file) => {
+      const tex = await loader.loadAsync(base + file);
+      tex.flipY = false;
+      tex.colorSpace = T.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = T.RepeatWrapping;
+      textures.set(file, tex);
+    }),
+  );
+  function material(color, name) {
+    const map = textures.get(course.textures[name]);
+    return new T.MeshLambertMaterial({
+      color: map ? 0xffffff : color,
+      map: map || null,
+      side: T.DoubleSide,
+    });
+  }
+  function sceneryColor(name) {
+    if (/leaf|palm|grass|foliage|plant/.test(name)) return 0x669b54;
+    if (/rock|cliff|stone/.test(name)) return 0x948e79;
+    if (/sand|shore/.test(name)) return 0xe4bf89;
+    return 0xb5885a;
+  }
+  const placements = new Map();
+  for (const [model, poses] of course.scenery) {
+    const matrix = new T.Matrix4();
+    for (const [position, rotation, scale] of poses) {
+      const obj = new T.Object3D();
+      obj.position.fromArray(position);
+      obj.scale.fromArray(scale);
+      obj.rotation.set(...rotation.map(T.MathUtils.degToRad), "ZYX");
+      obj.updateMatrix();
+      matrix.multiply(obj.matrix);
+    }
+    if (!placements.has(model)) placements.set(model, []);
+    placements.get(model).push(matrix);
+  }
+  for (const [model, matrices] of placements) {
+    for (const { geo, name } of parts(model)) {
+      const mesh = new T.InstancedMesh(
+        geo,
+        material(sceneryColor(name), name),
+        matrices.length,
+      );
+      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      scene.add(mesh);
+    }
+  }
+  function kart(color) {
+    const group = new T.Group();
+    for (const { geo, name } of parts(course.body)) {
+      group.add(
+        new T.Mesh(
+          geo,
+          material(
+            name.includes("window")
+              ? 0x365266
+              : name.includes("body")
+                ? color
+                : 0xa79582,
+            name,
+          ),
+        ),
+      );
+    }
+    for (const x of [-0.88, 0.88])
+      for (const y of [-1.0, 1.05]) {
+        for (const { geo, name } of parts(course.wheel)) {
+          const w = new T.Mesh(geo, material(0x333637, name));
+          w.position.set(x, y, 0.34);
+          if (x < 0) w.rotation.z = Math.PI;
+          group.add(w);
+        }
+      }
+    scene.add(group);
+    return group;
+  }
+  const local = kart(colors[0]);
+  function pose(model, d, offset) {
+    const p = sample(d, offset);
+    model.position.set(p.x, p.y, p.z + 0.12);
+    model.rotation.z = p.angle - Math.PI / 2;
+    return p;
+  }
+  let cameraReady = false;
+  function draw(dt) {
+    const p = pose(local, distance, lateral);
+    for (const remote of remotes.values()) {
+      const k = 1 - Math.exp(-15 * dt);
+      remote.d += (remote.targetD - remote.d) * k;
+      remote.l += (remote.targetL - remote.l) * k;
+      pose(remote.model, remote.d, remote.l);
+    }
+    const target = new T.Vector3(
+      p.x - 7 * Math.cos(p.angle),
+      p.y - 7 * Math.sin(p.angle),
+      p.z + 3.8,
+    );
+    camera.position.lerp(target, cameraReady ? 1 - Math.exp(-12 * dt) : 1);
+    cameraReady = true;
+    camera.lookAt(
+      p.x + 5 * Math.cos(p.angle),
+      p.y + 5 * Math.sin(p.angle),
+      p.z + 1,
+    );
+    renderer.render(scene, camera);
+  }
+  function resize() {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    draw(1);
+  }
+  addEventListener("resize", resize);
+  resize();
+  mem.setUint32(512 + 0x128, 896, true);
+  mem.setFloat32(900, 82, true);
+  bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
+  function paint(index) {
+    const body =
+      local.children[
+        parts(course.body).findIndex((p) => p.name === "car/body")
+      ];
+    if (body) body.material.color.setHex(colors[index]);
+  }
+  return {
+    draw,
+    sample,
+    kart,
+    length,
+    scene,
+    paint,
+    maxSpeed: bits.getFloat32(0, true),
+  };
+}
+
+function drive(dt) {
+  const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  const p = game.sample(distance);
+  const shoulder = Math.abs(lateral) > p.width * 0.9;
+  const limit = game.maxSpeed * (shoulder ? 0.6 : 1);
+  speed = Math.min(
+    limit,
+    Math.max(
+      0,
+      speed +
+        dt * (keys.has("ArrowUp") ? 8.5 : -1.8) -
+        dt * (keys.has("ArrowDown") ? 19 : 0),
+    ),
+  );
+  const next = game.sample(distance + speed * dt);
+  const bend = Math.atan2(
+    Math.sin(next.angle - p.angle),
+    Math.cos(next.angle - p.angle),
+  );
+  slide += (side * speed * 0.4 - slide) * Math.min(1, dt * 5);
+  lateral = Math.max(
+    -p.width - 2,
+    Math.min(p.width + 2, lateral + slide * dt - bend * speed * 0.12),
+  );
+  distance += speed * dt;
+}
+function tick(now) {
+  if (!racing) return;
+  const elapsed = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (now >= goAt && distance < laps * game.length) {
+    accumulator += elapsed;
+    while (accumulator >= 1 / 60) {
+      drive(1 / 60);
+      accumulator -= 1 / 60;
+    }
+    if (now - lastSend >= 100) {
+      socket.volatile.emit("race:position", [
+        Math.round(distance * 100) / 100,
+        Math.round(lateral * 100) / 100,
+      ]);
+      lastSend = now;
+    }
+    if (distance >= laps * game.length) {
+      socket.emit("race:finish");
+    }
+  }
+  if (distance < laps * game.length)
+    $("hud").textContent =
+      now < goAt
+        ? "Starting in " + Math.ceil((goAt - now) / 1000)
+        : "Lap " +
+          (1 + Math.floor(distance / game.length)) +
+          "/" +
+          laps +
+          " · " +
+          Math.round(speed * 3.6) +
+          " km/h";
+  if (now - lastDraw >= 1000 / 30 - 1) {
+    game.draw(Math.min(0.1, (now - lastDraw) / 1000));
+    lastDraw = now;
+  }
+  frame = requestAnimationFrame(tick);
+}
+function stop() {
+  racing = false;
+  cancelAnimationFrame(frame);
+  keys.clear();
+  $("touch").hidden = true;
+}
+function updateRoom(room) {
+  const drivers = [
+    { id: room.hostId, slot: 1, name: room.hostName },
+    ...room.players,
+  ];
+  for (const [id, r] of remotes)
+    if (!drivers.some((p) => p.id === id)) {
+      game.scene.remove(r.model);
+      remotes.delete(id);
+    }
+  for (const p of drivers) {
+    if (p.id === socket.id) {
+      slot = p.slot;
+      game.paint(slot - 1);
+      continue;
+    }
+    if (!remotes.has(p.id))
+      remotes.set(p.id, {
+        model: game.kart(colors[p.slot - 1]),
+        d: 0,
+        l: 0,
+        targetD: 0,
+        targetL: 0,
+        slot: p.slot,
+      });
+  }
+  if (!room.racing && racing) {
+    stop();
+    $("panel").hidden = false;
+  }
+  if (!room.racing) {
+    if (results.size) {
+      status(
+        [...results.entries()]
+          .sort((a, b) => a[1] - b[1])
+          .map(
+            ([id, rank]) =>
+              rank +
+              ". " +
+              (drivers.find((p) => p.id === id)?.name || "Driver"),
+          )
+          .join(" · "),
+      );
+      $("start").textContent = "Race again";
+    } else status(drivers.map((p) => p.name).join(" · "));
+  }
+  $("start").hidden = !host || !joined || room.racing;
+}
+function connect() {
+  $("join").disabled = true;
+  socket = io({ reconnection: false });
+  socket.on("connect", () => {
+    const data = { roomCode, browser: true, name: $("name").value.trim() };
+    if (host)
+      Object.assign(data, {
+        remoteLimit: Number($("seats").value),
+        listed: $("listed").checked,
+        laps: Number($("laps").value),
+      });
+    socket.emit(host ? "host:join" : "player:join", data);
+  });
+  function accepted(data) {
+    if (!data.room) return;
+    joined = true;
+    $("join").hidden = true;
+    invite = data.playUrl || location.origin + location.pathname;
+    $("invite").hidden = false;
+    document
+      .querySelectorAll("#panel label")
+      .forEach((el) => (el.hidden = true));
+    updateRoom(data.room);
+  }
+  socket.on("host:joined", accepted);
+  socket.on("player:joined", accepted);
+  socket.on("room:state", updateRoom);
+  socket.on("race:go", (data) => {
+    results.clear();
+    laps = data.laps;
+    distance = 0;
+    speed = 0;
+    slide = 0;
+    lateral = (slot - 2.5) * 1.9;
+    for (const r of remotes.values()) {
+      r.d = r.targetD = 0;
+      r.l = r.targetL = (r.slot - 2.5) * 1.9;
+    }
+    $("panel").hidden = true;
+    $("touch").hidden = !matchMedia("(pointer:coarse)").matches;
+    last = performance.now();
+    goAt = last + 2000;
+    accumulator = 0;
+    racing = true;
+    frame = requestAnimationFrame(tick);
+  });
+  socket.on("race:position", ([id, d, l]) => {
+    const r = remotes.get(id);
+    if (r) {
+      r.targetD = d;
+      r.targetL = l;
+    }
+  });
+  socket.on("race:finish", ([id, place]) => {
+    results.set(id, place);
+    if (id === socket.id) $("hud").textContent = "Finished · place " + place;
+  });
+  for (const ev of ["error:message", "join:rejected", "connect_error"])
+    socket.on(ev, (e) => {
+      socket.disconnect();
+      message(e);
+    });
+  socket.on("host:left", () => {
+    socket.disconnect();
+    message("The host closed this room.");
+  });
+  socket.on("disconnect", () => {
+    stop();
+    joined = false;
+    $("start").hidden = true;
+    $("invite").hidden = true;
+    $("join").hidden = false;
+    $("join").disabled = false;
+    message("Disconnected. Rejoin to race.");
+  });
+}
+$("join").onclick = connect;
+$("start").onclick = () => socket.emit("race:start");
+$("invite").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(invite);
+    status("Invite copied.");
+  } catch {
+    status(invite);
+  }
+};
+const aliases = {
+  w: "ArrowUp",
+  s: "ArrowDown",
+  a: "ArrowLeft",
+  d: "ArrowRight",
+};
+for (const ev of ["keydown", "keyup"])
+  addEventListener(ev, (e) => {
+    const k = aliases[e.key.toLowerCase()] || e.key;
+    if (racing && k.startsWith("Arrow")) {
+      e.preventDefault();
+      if (ev === "keydown") keys.add(k);
+      else keys.delete(k);
+    }
+  });
+for (const b of document.querySelectorAll("[data-key]")) {
+  b.onpointerdown = (e) => {
+    b.setPointerCapture(e.pointerId);
+    keys.add(b.dataset.key);
+  };
+  b.onlostpointercapture = () => keys.delete(b.dataset.key);
+}
+addEventListener("blur", () => keys.clear());
+loadGame()
+  .then((g) => {
+    game = g;
+    $("join").disabled = false;
+    $("hud").textContent = "Ready";
+    status("Circuit ready.");
+  })
+  .catch(message);

@@ -59,3 +59,45 @@ class LobbyTests(unittest.TestCase):
         invalid = self.host("INVALID", remoteLimit=4)
         self.assertIn("error:message", [e["name"] for e in invalid.get_received()])
         self.assertNotIn("INVALID", server.rooms)
+
+    def test_browser_race_positions_finish_and_rematch(self):
+        host = self.host("BEACH", browser=True, remoteLimit=1, listed=True)
+        guest = self.connect()
+        guest.emit("player:join", {"roomCode": "BEACH", "browser": True})
+        guest.get_received()
+        guest.emit("race:start")
+        self.assertFalse(server.rooms["BEACH"].racing)
+        host.emit("race:start")
+        room = server.rooms["BEACH"]
+        self.assertTrue(room.racing)
+        self.assertTrue(any(e["name"] == "race:go" for e in guest.get_received()))
+        target = server.clients[room.host_id]
+        target["lastPosition"] -= 3
+        host.emit("race:position", [24, -1])
+        self.assertEqual(guest.get_received()[0]["args"][0], [room.host_id, 24, -1])
+        host.emit("race:finish")
+        self.assertFalse(room.finished)
+        stranger = self.connect()
+        stranger.emit("player:join", {"roomCode": "BEACH", "browser": True})
+        self.assertIn("join:rejected", [e["name"] for e in stranger.get_received()])
+        target["lastPosition"] -= 70
+        host.emit("race:position", [2258, -1])
+        host.emit("race:finish")
+        host.emit("race:finish")
+        self.assertEqual(room.finish_count, 1)
+        self.assertTrue(room.racing)
+        guest.disconnect()
+        self.assertFalse(room.racing)
+        host.emit("race:start")
+        self.assertTrue(room.racing)
+        self.assertEqual(room.finish_count, 0)
+        self.assertEqual(target["distance"], 0)
+
+    def test_browser_room_routes_and_client_modes(self):
+        self.host("CIRCUIT", browser=True, listed=True)
+        self.assertEqual(self.http.get("/join?code=circuit").location, "/circuit/room/CIRCUIT")
+        self.assertIn(b"/circuit/room/CIRCUIT", self.http.get("/").data)
+        self.assertIn(b'aria-label="BeachA racing circuit"', self.http.get("/circuit/new", follow_redirects=True).data)
+        guest = self.connect()
+        guest.emit("player:join", {"roomCode": "CIRCUIT"})
+        self.assertEqual(guest.get_received()[0]["name"], "join:rejected")
