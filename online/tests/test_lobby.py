@@ -268,6 +268,43 @@ class LobbyTests(unittest.TestCase):
             self.assertTrue(any(e["name"] == "race:zorp-missed" for e in host.get_received()))
             self.assertEqual(server.clients[room.host_id]["distance"], 0)
 
+    def test_dance_fever_hits_once_across_lap_line_and_resets_for_rematch(self):
+        disco = {"speed": 200, "lifetime": 0.25, "radius": 20, "height": 4, "duration": 5}
+        with patch.dict(server.courses["BeachA"], {"disco": disco, "length": 500, "drivers": {"Disco": "Disco Jimmy"}}):
+            host = self.host("DISCO", browser=True, driver="Disco", danceFever=True)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "DISCO", "browser": True, "danceFever": True})
+            host.emit("race:start")
+            room = server.rooms["DISCO"]
+            source = server.clients[room.host_id]
+            target_id = next(iter(room.players))
+            rival = server.clients[target_id]
+            host.emit("race:disco")
+            self.assertFalse(source["usedAbility"])
+            room.started_at -= 3
+            source["distance"] = 475
+            rival["distance"] = 12
+            guest.emit("race:disco")
+            self.assertFalse(rival["usedAbility"])
+            host.emit("race:disco")
+            host.emit("race:disco")
+            deadline = time.monotonic() + 2
+            while not rival["discoUntil"] and time.monotonic() < deadline:
+                server.socketio.sleep(.01)
+            self.assertGreater(rival["discoUntil"], time.monotonic())
+            events = [e["name"] for e in guest.get_received()]
+            self.assertEqual(events.count("race:disco"), 1)
+            self.assertEqual(events.count("race:disco-hit"), 1)
+            room.racing = False
+            host.emit("race:start")
+            self.assertEqual(rival["discoUntil"], 0)
+            self.assertFalse(source["usedAbility"])
+            for changes in ({"ghostUntil": time.monotonic() + 8}, {"lift": 30}, {"lateral": 30}):
+                with patch.dict(rival, changes):
+                    hit = set()
+                    server.advance_disco(room, room.host_id, 0, 40, disco, hit, time.monotonic())
+                    self.assertFalse(hit)
+
     def test_ghost_ride_blocks_oil_once_per_race(self):
         settings = {"drivers": {"Skeleton": "McSkelly"}, "ghost": {"duration": 8},
                     "oil": {"width": 4, "length": 4, "duration": 5}, "pickups": []}

@@ -321,7 +321,7 @@ def host_join(data):
     room.listed = data.get("listed") is True
 
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "host", "canSwap": data.get("telezorp") is True}
+    clients[sid] = {"roomCode": code, "role": "host", "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
     room.host_id = sid
     room.host_name = str(data.get("name") or "Host")[:24]
 
@@ -371,7 +371,7 @@ def player_join(data):
     )
     room.players[sid] = player
     join_room(code)
-    clients[sid] = {"roomCode": code, "role": "player", "slot": slot, "canSwap": data.get("telezorp") is True}
+    clients[sid] = {"roomCode": code, "role": "player", "slot": slot, "canDance": data.get("danceFever") is True, "canSwap": data.get("telezorp") is True}
 
     player_payload = {"id": player.id, "name": player.name, "slot": player.slot}
     emit("player:joined", {"room": public_room(room), "player": player_payload})
@@ -397,9 +397,10 @@ def start_race():
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
             clients[sid].update(speedBudget=speed_budget, lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
-                                item=None, boostUntil=0, ghostUntil=0, usedAbility=False, swapToken=None, yaw=0)
+                                item=None, boostUntil=0, ghostUntil=0, discoUntil=0, lift=0, usedAbility=False, swapToken=None, yaw=0)
         socketio.emit("race:go", {"engine": tune, "handling": handling, "laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
                                   "telezorp": courses[room.course].get("telezorp"),
+                                  "disco": courses[room.course].get("disco"),
                                   "ghost": courses[room.course].get("ghost")}, to=room.code)
         emit_room(room)
 
@@ -460,6 +461,68 @@ def use_ghost():
         client["usedAbility"] = True
         client["ghostUntil"] = now + ghost["duration"]
         socketio.emit("race:ghost", sid, to=room.code)
+
+
+def advance_disco(room, source, previous, current, settings, hit, now):
+    length = courses[room.course]["length"]
+    radius = settings["radius"]
+    for sid in (room.host_id, *room.players):
+        if sid == source or sid in hit or sid in room.finished:
+            continue
+        rival = clients[sid]
+        if not rival["canDance"] or now < max(rival["ghostUntil"], rival["discoUntil"]):
+            continue
+        lane = rival["lateral"]
+        height = rival["lift"] - settings["height"]
+        reach_squared = radius * radius - lane * lane - height * height
+        if reach_squared < 0:
+            continue
+        reach = math.sqrt(reach_squared)
+        # Find the first copy of the rival's position in this swept track interval.
+        offset = (rival["distance"] - previous + reach) % length
+        if offset <= current - previous + 2 * reach:
+            hit.add(sid)
+            rival["discoUntil"] = now + settings["duration"]
+            socketio.emit("race:disco-hit", sid, to=room.code)
+
+
+def fly_disco(room, race_start, source, start, origin, settings):
+    hit = set()
+    previous = origin
+    while True:
+        with room_lock:
+            if rooms.get(room.code) is not room or not room.racing or room.started_at != race_start:
+                return
+            now = time.monotonic()
+            elapsed = min(settings["lifetime"], now - start)
+            current = origin + settings["speed"] * elapsed
+            advance_disco(room, source, previous, current, settings, hit, now)
+            previous = current
+            if elapsed >= settings["lifetime"] or all(
+                sid == source or sid in hit or sid in room.finished or not clients[sid]["canDance"]
+                for sid in (room.host_id, *room.players)
+            ):
+                return
+        socketio.sleep(0.1)
+
+
+@socketio.on("race:disco")
+@synchronized
+def use_disco():
+    sid = request.sid
+    client = clients.get(sid, {})
+    room = rooms.get(client.get("roomCode"))
+    now = time.monotonic()
+    if not room or not room.racing or now < room.started_at or sid in room.finished or client["usedAbility"]:
+        return
+    choice = room.host_driver if sid == room.host_id else room.players[sid].driver
+    settings = courses[room.course].get("disco")
+    if choice != "Disco" or not settings or not client["canDance"]:
+        return
+    client["usedAbility"] = True
+    origin = client["distance"]
+    socketio.emit("race:disco", [sid, origin], to=room.code)
+    socketio.start_background_task(fly_disco, room, room.started_at, sid, now, origin, settings)
 
 
 def telezorp_gap(room, source, target):
@@ -579,6 +642,7 @@ def race_position(data):
         collect_item(room, client, data[0], data[1])
     if lift <= 0.15 and room.slicks and now >= client["ghostUntil"]:
         hit_oil(room, client, data[0], data[1])
+    client["lift"] = lift
     client["yaw"] = data[2] if len(data) >= 3 else 0
     client["lateral"] = data[1]
     client["distance"] = data[0]

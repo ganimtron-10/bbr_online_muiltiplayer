@@ -58,7 +58,8 @@ const remotes = new Map();
 const results = new Set();
 const racerNames = new Map();
 let nextFinishReport = 0, lastMapUpdate = 0;
-let ghostConfig, selectedDriver;
+let ghostConfig, discoConfig, selectedDriver;
+let discoUntil = 0;
 let steeringFactor = 1, tractionFactor = 1;
 let zorpNotice = "", zorpNoticeUntil = 0;
 const ghostEnds = new Map();
@@ -648,6 +649,45 @@ async function loadGame() {
   function clearSlicks() {
     for (const id of slicks.keys()) removeSlick(id);
   }
+  const discoBalls = new Map();
+  let discoGeometry;
+  const discoMaterial = new T.MeshPhongMaterial({color: 0xc8abff, shininess: 95, flatShading: true});
+  function launchDisco(id, origin) {
+    const group = new T.Group();
+    group.name = "CharacterAbility/Disco";
+    const shot = { group, origin, start: performance.now() };
+    discoBalls.set(id, shot);
+    scene.add(group);
+    discoGeometry ??= fetch(base + "disco-ball.json").then(async response => {
+      if (!response.ok) throw Error("Disco ball unavailable");
+      course.models["CharacterAbility/Disco"] = await response.json();
+      return parts("CharacterAbility/Disco");
+    }).catch(error => { discoGeometry = null; throw error; });
+    discoGeometry.then(parts => {
+      if (group.parent) for (const { geo } of parts) group.add(new T.Mesh(geo, discoMaterial));
+    }).catch(() => {
+      if (group.parent) status("Disco ball model could not load.");
+    });
+  }
+  function updateDiscoBalls(now) {
+    for (const [id, shot] of discoBalls) {
+      const age = (now - shot.start) / 1000;
+      if (age >= discoConfig.lifetime) {
+        scene.remove(shot.group);
+        discoBalls.delete(id);
+      } else {
+        const p = sample(shot.origin + age * discoConfig.speed);
+        shot.group.position.set(p.x, p.y, p.z + discoConfig.height);
+        shot.group.rotation.z = age * Math.PI;
+      }
+      sceneChanged = true;
+    }
+  }
+  function clearDiscoBalls() {
+    for (const { group } of discoBalls.values()) scene.remove(group);
+    if (discoBalls.size) sceneChanged = true;
+    discoBalls.clear();
+  }
   function removeKart(group) {
     sceneChanged = true;
     scene.remove(group);
@@ -698,6 +738,7 @@ async function loadGame() {
       renderedLastFrame = false;
       return;
     }
+    updateDiscoBalls(performance.now());
     markerMesh.visible = racing && pickupMode;
     const lap = Math.floor(distance / length);
     if (markerMesh.visible && markerLap !== lap) refreshMarkers(lap);
@@ -813,7 +854,7 @@ async function loadGame() {
   const stiffness = 4 * course.handling.spring / course.handling.mass;
   const damping = 4 * course.handling.damping / course.handling.mass;
   return {
-    draw, setCameraDistance,
+    draw, setCameraDistance, launchDisco, clearDiscoBalls,
     sample,
     kart,
     length,
@@ -828,13 +869,17 @@ async function loadGame() {
     },
     get maxSpeed() { return maxSpeed; },
     configureEngine,
-    steeringYawRate(speed, side, airborne, oilSeconds) {
+    steeringYawRate(speed, side, airborne, oilSeconds, danceSeconds) {
       const tune = course.handling.steering;
       const oily = !airborne && oilSeconds > 0;
       const oil = course.oil;
       const phase = oily ? (oil.duration - oilSeconds) * 2 * Math.PI / oil.interval : 0;
+      const dancing = !airborne && danceSeconds > 0;
+      const factor = steeringFactor * (oily ? oil.steering : 1) * (dancing ? discoConfig.steering : 1);
+      let error = oily ? oil.error * Math.sin(phase) : 0;
+      if (dancing) error += discoConfig.error * Math.sin((discoConfig.duration - danceSeconds) * 2 * Math.PI / discoConfig.interval);
       return engine.steeringYawRate(speed, side, !airborne, tune.lowSpeed, tune.highSpeed,
-        tune.lowRate, tune.highRate, tune.airRate, steeringFactor * (oily ? oil.steering : 1), oily ? oil.error * Math.sin(phase) : 0);
+        tune.lowRate, tune.highRate, tune.airRate, factor, error);
     },
     driveForce(speed, limit) {
       return engine.forwardDriveForce(transmissionState, ratios, gears, speed, idleRpm, redline, headroomRpm, peakTorque, limit);
@@ -895,7 +940,7 @@ function drive(dt, stepTime) {
   speed = Math.max(0, speed + (tireAccel + gravityAlongRoad + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
-  direction += game.steeringYawRate(speed, side, airborne, remainingOil) * dt;
+  direction += game.steeringYawRate(speed, side, airborne, remainingOil, (discoUntil - stepTime) / 1000) * dt;
   // Surface friction controls how quickly the tires follow the chassis heading.
   travel +=
     (direction - travel) *
@@ -996,6 +1041,7 @@ function tick(now) {
           " km/h" +
           (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
           (now < boostUntil ? " · Boost" : "") +
+          (now < discoUntil ? " · Dance Fever" : "") +
           (now < oilyUntil ? " · Oily tires" : "") +
           (ghostEnds.has(socket.id) ? " · Ghost Ride" : "") +
           (now < zorpNoticeUntil ? " · " + zorpNotice : "");
@@ -1029,6 +1075,8 @@ function stop() {
   boostUntil = 0;
   oilyUntil = 0;
   game.clearSlicks();
+  game.clearDiscoBalls();
+  discoUntil = 0;
   stopMusic();
   motor.stop();
   $("engine-sound").hidden = true;
@@ -1108,7 +1156,7 @@ function connect() {
       roomCode,
       course: document.body.dataset.course,
       browser: true,
-      telezorp: true,
+      telezorp: true, danceFever: true,
       body: Number($("body").value),
       paint: selectedPaint(),
       decal: $("decal")?.value,
@@ -1150,10 +1198,14 @@ function connect() {
     boostUntil = 0;
     clearGhosts();
     ghostConfig = data.ghost;
+    discoConfig = data.disco;
+    discoUntil = 0;
+    game.clearDiscoBalls();
     zorpNoticeUntil = 0;
     const canZorp = data.telezorp && selectedDriver === "Alien";
-    $("ghost").textContent = canZorp ? "TeleZorp (Q)" : "Ghost Ride (Q)";
-    $("ghost").hidden = !canZorp && !(ghostConfig && selectedDriver === "Skeleton");
+    const canDance = discoConfig && selectedDriver === "Disco";
+    $("ghost").textContent = canDance ? discoConfig.name + " (Q)" : canZorp ? "TeleZorp (Q)" : "Ghost Ride (Q)";
+    $("ghost").hidden = !canDance && !canZorp && !(ghostConfig && selectedDriver === "Skeleton");
     $("ghost").disabled = true;
     pickupMode = !!data.boosts;
     oilMode = !!data.oil;
@@ -1228,6 +1280,19 @@ function connect() {
     zorpNotice = text;
     zorpNoticeUntil = performance.now() + seconds * 1000;
   }
+  socket.on("race:disco", ([id, origin]) => {
+    if (!racing || !discoConfig) return;
+    game.launchDisco(id, origin);
+    if (id === socket.id) $("ghost").hidden = true;
+  });
+  socket.on("race:disco-hit", id => {
+    if (racing && discoConfig && id === socket.id) {
+      const now = performance.now();
+      advancePhysics(now);
+      discoUntil = now + discoConfig.duration * 1000;
+      motor.playEffect(game.abilitySounds.discoHit);
+    }
+  });
   socket.on("race:zorp-lock", ([source, target]) => {
     if (source === socket.id) {
       $("ghost").hidden = true;
@@ -1350,7 +1415,7 @@ function activateItem() {
 }
 $("ghost").onclick = () => {
   if (racing && !$("ghost").hidden && performance.now() >= goAt && distance < laps * game.length)
-    socket.emit(selectedDriver === "Alien" ? "race:zorp" : "race:ghost");
+    socket.emit({Alien: "race:zorp", Skeleton: "race:ghost", Disco: "race:disco"}[selectedDriver]);
 };
 $("boost").onclick = activateItem;
 addEventListener("keydown", (e) => {

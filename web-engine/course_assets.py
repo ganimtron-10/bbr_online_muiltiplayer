@@ -672,6 +672,7 @@ def prepare(apk, out):
             ("zorpMiss", "Alien", "FailSfx"), ("ghost", "Skeleton", "StartSfx"),
         )
     }
+    ability_sounds["discoHit"] = "disco_hit_impact"
     extract_race_audio(assets, sound_library, out, event, ability_sounds.values())
     texture = assets.read("VuTextureAsset/Pfx/OilSlick")
     width, height = struct.unpack_from("<II", texture, 46)
@@ -739,10 +740,22 @@ def prepare(apk, out):
         handling_stages.append({key: ratings[key] for key in ("steeringFactor", "tractionFactor")})
     courses, bundles, mesh_cache = {}, {}, {}
     camera = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Camera"]
+    missile = effects["Disco"]["MissileData"]
+    victim = effects[missile["CarEffect"]]
+    ball = missile["LoopingPfx"]
+    ball_parts = mesh(assets.read("VuStaticModelAsset/" + ball), assets)
+    (out / "disco-ball.json").write_text(json.dumps(ball_parts, separators=(",", ":")))
+    disco = {
+        "name": names["Driver_Disco_Ability"], "speed": missile["Speed"],
+        "height": missile["Altitute"], "lifetime": missile["LifeTime"], "radius": missile["CarApplyRadius"],
+        "duration": victim["Duration"], "steering": victim["SteeringFactor"],
+        "error": victim["SteeringErrorAmount"], "interval": victim["SteeringErrorInterval"],
+    }
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        courses[course]["disco"] = disco
         bundles[course]["camera"] = {
             "verticalFov": constants["Camera"]["VerticalFOV"],
             "localOffset": vector(camera, "Target Local Offset", 0),
