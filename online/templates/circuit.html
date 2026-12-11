@@ -11,6 +11,7 @@
 <header><strong>{{courses[course].name}}</strong><span id="hud">Loading circuit…</span><span id="standing" hidden></span><button id="ghost" hidden>Ghost Ride (Q)</button><button id="boost" hidden>Boost (E)</button><audio id="soundtrack" preload="none"></audio><button id="engine-sound" hidden aria-pressed="false">Race sound</button><button id="music" hidden aria-pressed="false">Music</button><div id="line-map" role="group" aria-label="Lap progress" hidden><img class="start-flag" alt=""><img class="end-flag" alt=""></div></header>
 <section id="panel"><div class="room-settings"><h1>{{courses[course].name}}</h1><p>Room <b>{{room}}</b>{% if not host and courses[course].get("engines") %} · {{courses[course].engines[engine_stage].horsepower}} hp{% endif %}{% if not host and courses[course].get("handlingStages") %} · {{(courses[course].handlingStages[handling_stage].tractionFactor * 100)|round|int}}% grip{% endif %}</p>
 <label>Player name <input id="name" maxlength="24" value="{{'Host' if host else 'Player'}}"></label>
+<label>Camera distance <select id="camera-distance"><option value="original">Original</option><option value="wide">Wide</option></select></label>
 <label>Driver <select id="driver">{% for key, name in courses[course].get("drivers", {"Rad":"Rez"}).items()|sort(attribute="1") %}<option value="{{key}}" {% if key=="Rad" %}selected{% endif %}>{{name}}</option>{% endfor %}</select></label>
 <label>Buggy body <select id="body">{% for stage in range(1, courses[course].get("bodyCount", 1) + 1) %}<option value="{{stage}}">Stage {{stage}}</option>{% endfor %}</select></label>
 {% if courses[course].get("paints") %}<label>Paint <select id="paint"><option value="">Seat color</option>{% for name, rgb in courses[course].paints.items() %}<option value="{{rgb}}">{{name}}</option>{% endfor %}</select></label>{% endif %}
@@ -24,9 +25,9 @@
 <label><input id="listed" type="checkbox"> Public room</label>{% endif %}
 <label id="invite-field" hidden>Invite link <input id="invite-url" readonly type="url"></label>
 <ol id="finish-times" aria-label="Last race results" hidden></ol>
-<p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works. Collect gold boosts or purple oil pickups, then press E, Space, or Z, or tap the item to use it.</p>
+<p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works. Hold C to look behind. Collect gold boosts or purple oil pickups, then press E, Space, or Z, or tap the item to use it.</p>
 <a href="/">Back to rooms</a></div>
 <div class="room-actions"><button id="join" disabled>{{'Create room' if host else 'Join race'}}</button>
 <button id="start" hidden>Start race</button><button id="invite" hidden>Copy invite</button></div></section>
-<footer id="touch" hidden><div><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div><div><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button></div></footer>
+<footer id="touch" hidden><div><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div><button data-key="LookBack" aria-label="Hold to look behind">Rear</button><div><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button></div></footer>
 <script src="/static/socket.io.min.js"></script><script type="module" src="/static/circuit.js"></script></body></html>

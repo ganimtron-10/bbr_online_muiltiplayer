@@ -680,7 +680,8 @@ def prepare(apk, out):
     rgba = texture2ddecoder.decode_bc3(texture[70:], width, height)
     Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").save(out / "oil.webp", quality=85)
     playlist = []
-    for track in document(assets.read("VuDBAsset/ConstantDB"))["MusicList"]:
+    constants = document(assets.read("VuDBAsset/ConstantDB"))
+    for track in constants["MusicList"]:
         stream = track["Stream"]
         data = assets.read("VuAudioStreamAsset/" + stream)
         (size,) = struct.unpack_from("<I", data)
@@ -737,10 +738,18 @@ def prepare(apk, out):
         })
         handling_stages.append({key: ratings[key] for key in ("steeringFactor", "tractionFactor")})
     courses, bundles, mesh_cache = {}, {}, {}
+    camera = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Camera"]
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        bundles[course]["camera"] = {
+            "verticalFov": constants["Camera"]["VerticalFOV"],
+            "localOffset": vector(camera, "Target Local Offset", 0),
+            "worldHeight": camera["Target World Z Offset"],
+            "pitch": camera["Ideal Pitch"], "distance": camera["Ideal Distance"],
+            "lagDistance": camera["Lag Distance"],
+        }
         bundles[course]["abilitySounds"] = {key: name + ".ogg" for key, name in ability_sounds.items()}
         bundles[course]["lineMap"] = line_map
         bundles[course]["decals"] = decals

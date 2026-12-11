@@ -6,7 +6,7 @@ import { engineAudio } from "./engine-audio.js";
 const $ = (id) => document.getElementById(id);
 const host = document.body.dataset.host === "1";
 const roomCode = document.body.dataset.room;
-const controls = new Map(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].map(key => [key, new Set()]));
+const controls = new Map(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "LookBack"].map(key => [key, new Set()]));
 function pressed(key) {
   return controls.get(key).size > 0;
 }
@@ -155,7 +155,11 @@ async function loadGame() {
     environment["Fog Start"] ?? 50,
     environment["Fog End"] ?? 420,
   );
-  const camera = new T.PerspectiveCamera(63, 1, 0.15, 420);
+  const framing = course.camera ?? {
+    verticalFov: 70, localOffset: [0, 0, 0.5], worldHeight: 1,
+    pitch: -20, distance: 3, lagDistance: 2,
+  };
+  const camera = new T.PerspectiveCamera(framing.verticalFov, 1, 0.15, 420);
   camera.up.set(0, 0, 1);
   scene.add(new T.HemisphereLight(0xfff4dd, 0x829a89, 2.4));
   const sun = new T.DirectionalLight(0xffedc8, 2);
@@ -675,7 +679,18 @@ async function loadGame() {
     sceneChanged = true;
   }
   const target = new T.Vector3();
-  let cameraReady = false;
+  const focus = new T.Vector3();
+  const cameraLag = new T.Vector3();
+  const pitch = T.MathUtils.degToRad(framing.pitch);
+  let cameraDistance = framing.distance;
+  function setCameraDistance(mode) {
+    const distance = framing.distance * (mode === "wide" ? 2 : 1);
+    if (cameraDistance === distance) return;
+    cameraDistance = distance;
+    cameraReady = false;
+    draw(1);
+  }
+  let cameraReady = false, previousRearView = false;
   let renderedLastFrame = false;
   function draw(dt, frameInterval) {
     if (document.hidden) {
@@ -705,18 +720,24 @@ async function loadGame() {
       animateWheels(remote.model, remote.d, racing ? remote.steer : 0, racing ? remote.reportedSpeed : 0);
       pose(remote.model, remote.d, remote.l, remote.yaw, remote.contact, remote.contact.height + remote.lift, dt);
     }
+    focus.fromArray(framing.localOffset).applyQuaternion(local.quaternion).add(local.position);
+    focus.z += framing.worldHeight;
+    const rearView = racing && pressed("LookBack");
+    const followDistance = cameraDistance * Math.cos(pitch) * (rearView ? -1 : 1);
     target.set(
-      p.x - 7 * Math.cos(p.angle),
-      p.y - 7 * Math.sin(p.angle),
-      p.z + 3.8,
+      focus.x - followDistance * Math.cos(p.angle),
+      focus.y - followDistance * Math.sin(p.angle),
+      focus.z - cameraDistance * Math.sin(pitch),
     );
-    camera.position.lerp(target, cameraReady ? 1 - Math.exp(-12 * dt) : 1);
+    if (cameraReady && previousRearView === rearView) {
+      cameraLag.subVectors(camera.position, target).multiplyScalar(Math.exp(-12 * dt));
+      camera.position.copy(target).add(cameraLag.clampLength(0, framing.lagDistance));
+    } else {
+      camera.position.copy(target);
+    }
     cameraReady = true;
-    camera.lookAt(
-      p.x + 5 * Math.cos(p.angle),
-      p.y + 5 * Math.sin(p.angle),
-      p.z + 1,
-    );
+    previousRearView = rearView;
+    camera.lookAt(focus);
     trackTransform(camera);
     trackTransform(local);
     for (const remote of remotes.values()) trackTransform(remote.model);
@@ -792,7 +813,7 @@ async function loadGame() {
   const stiffness = 4 * course.handling.spring / course.handling.mass;
   const damping = 4 * course.handling.damping / course.handling.mass;
   return {
-    draw,
+    draw, setCameraDistance,
     sample,
     kart,
     length,
@@ -1357,6 +1378,7 @@ $("invite").onclick = async () => {
 const aliases = {
   w: "ArrowUp",
   s: "ArrowDown",
+  c: "LookBack",
   a: "ArrowLeft",
   d: "ArrowRight",
 };
@@ -1397,9 +1419,11 @@ document.addEventListener("visibilitychange", () => {
     game?.draw(1);
   }
 });
-const garageFields = ["driver", "body", "paint", "decal"].map($).filter(Boolean);
+const garageFields = ["driver", "body", "paint", "decal", "camera-distance"].map($).filter(Boolean);
 function previewGarage() {
-  if (game) game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value, $("decal")?.value);
+  if (!game) return;
+  game.setCameraDistance($("camera-distance")?.value);
+  game.selectKart(selectedPaint() ?? colors[0], Number($("body").value), $("driver")?.value, $("decal")?.value);
 }
 for (const field of garageFields) {
   const key = "bbr.garage." + field.id;

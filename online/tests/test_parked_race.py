@@ -31,6 +31,13 @@ class ParkedRaceTests(unittest.TestCase):
                 for page in (host, guest):
                     page.evaluate("""async () => {
                       const T = await import('/static/local-game/three.module.min.js');
+                      const cameraUpdate = T.PerspectiveCamera.prototype.updateMatrixWorld;
+                      T.PerspectiveCamera.prototype.updateMatrixWorld = function (...args) {
+                        const result = cameraUpdate.apply(this, args);
+                        const matrix = this.matrixWorld.elements;
+                        window.cameraHeading = Math.atan2(matrix[9], matrix[8]);
+                        return result;
+                      };
                       const update = T.Scene.prototype.updateMatrixWorld;
                       window.drawCount = 0;
                       window.lastDrawTime = performance.now();
@@ -47,6 +54,13 @@ class ParkedRaceTests(unittest.TestCase):
                 parked = [page.evaluate("drawCount") for page in (host, guest)]
                 host.wait_for_timeout(1000)
                 self.assertEqual([page.evaluate("drawCount") for page in (host, guest)], parked)
+                forward = host.evaluate("cameraHeading")
+                host.keyboard.down("c")
+                host.wait_for_function("a => Math.cos(cameraHeading - a) < -0.999", arg=forward)
+                host.keyboard.up("c")
+                host.wait_for_function("a => Math.cos(cameraHeading - a) > 0.999", arg=forward)
+                self.assertEqual(guest.evaluate("drawCount"), parked[1])
+                parked[0] = host.evaluate("drawCount")
                 host.locator("#ghost").click()
                 for page, count in zip((host, guest), parked):
                     page.wait_for_function("count => drawCount > count", arg=count)
