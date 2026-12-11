@@ -511,6 +511,7 @@ def build_course(assets, course, out, playlist, mesh_cache):
                 "airRate": chassis["Air Steering Speed"],
             },
             "dragCoefficient": chassis["Drag Coeff"],
+            "longFriction": tire["Long Friction Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(
                 s["Friction"] for s in surfaces if s["Name"] == "Sand"

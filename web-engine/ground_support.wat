@@ -25,4 +25,14 @@
     (then (local.set $height (local.get $floor))
           (local.set $velocity (f32.max (local.get $groundRate) (local.get $velocity)))))
   (f32.store (local.get $output) (local.get $height))
-  (f32.store offset=4 (local.get $output) (local.get $velocity)))
+  (f32.store offset=4 (local.get $output) (local.get $velocity))
+  (f32.store offset=8 (local.get $output) (local.get $accel)))
+
+;; The planar adapter distributes suspension load evenly across the four tires.
+(func (export "tireAcceleration")
+  (param $demand f32) (param $normalAccel f32) (param $surface f32) (param $tire f32)
+  (result f32)
+  (local $limit f32)
+  (local.set $limit (f32.mul (local.get $normalAccel)
+    (f32.mul (local.get $surface) (local.get $tire))))
+  (f32.max (f32.neg (local.get $limit)) (f32.min (local.get $limit) (local.get $demand))))

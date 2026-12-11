@@ -66,6 +66,17 @@ assert.ok(peak > 0.2 && peak < 0.8);
 assert.ok(Math.abs(height - 6) < 1e-4 && Math.abs(velocity) < 1e-4);
 console.log("Ground support, ballistic crest and stable landing passed.");
 
+// The flat-road support load is 9.81 N/kg. The original buggy tire coefficient is 2.
+assert.ok(Math.abs(memory.getFloat32(40, true) - 9.81) < 1e-4);
+for (const [demand, load, surface, expected] of [
+  [-10, 9.81, 0.2, -3.924], [-10, 9.81, 0.8, -10],
+  [20, 9.81, 0.2, 3.924], [20, 9.81, 0.8, 15.696],
+  [-10, 0, 0.8, 0], [0, 9.81, 0.2, 0],
+]) {
+  assert.ok(Math.abs(engine.tireAcceleration(demand, load, surface, 2) - expected) < 1e-4);
+}
+console.log("Load-limited tire acceleration and braking checks passed.");
+
 // Reference gear, RPM and throttle force sampled from VuCarEngine::updateParams on ARMv7.
 const ratios = 64, state = 48, limit = Math.fround(92 * Math.fround(0.44704));
 const torque = engine.configureForwardDrive(ratios, 4, limit, 6000, 300);

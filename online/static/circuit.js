@@ -79,6 +79,7 @@ let distance = 0,
   direction = 0,
   travel = 0,
   groundType = null,
+  normalAccel = 9.81,
   verticalSpeed = 0,
   height = 0,
   airborne = false,
@@ -681,7 +682,7 @@ async function loadGame() {
   bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
   const maxSpeed = bits.getFloat32(0, true);
   const { gears, redline, idleRpm, headroomRpm, horsepower } = course.handling;
-  if (!engine.steeringYawRate || !course.handling.steering || !horsepower)
+  if (!engine.tireAcceleration || !course.handling.longFriction || !engine.steeringYawRate || !course.handling.steering || !horsepower)
     throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
   const transmissionState = 48, ratios = 64;
   const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
@@ -727,10 +728,12 @@ async function loadGame() {
       return mem.getFloat32(transmissionState + 4, true) / redline;
     },
     groundAt, contacts,
+    tireAcceleration: engine.tireAcceleration,
     stepVertical(oldGround, ground, dt) {
       engine.stepGroundSupport(height, verticalSpeed, oldGround, ground, stiffness, damping, dt, 32);
       height = mem.getFloat32(32, true);
       verticalSpeed = mem.getFloat32(36, true);
+      normalAccel = mem.getFloat32(40, true);
       airborne = height - ground > 9.81 / stiffness;
     },
     dragForce(speed) {
@@ -766,11 +769,15 @@ function drive(dt, stepTime) {
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
   const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
-  let acceleration = 0;
-  if (boosting) acceleration = driveAcceleration * game.boost.Power;
-  else if (!airborne) acceleration = pressed("ArrowUp") ? driveAcceleration : -1.8;
-  const braking = !airborne && pressed("ArrowDown") ? config.brakeForce / config.mass : 0;
-  speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
+  const throttle = pressed("ArrowUp");
+  const brake = pressed("ArrowDown");
+  const driveDemand = boosting ? driveAcceleration * game.boost.Power : throttle ? driveAcceleration : 0;
+  const brakeDemand = brake ? config.brakeForce / config.mass : 0;
+  const coast = !boosting && !throttle && !brake ? 1.8 : 0;
+  const tireAccel = game.tireAcceleration(driveDemand - brakeDemand - coast,
+    airborne ? 0 : normalAccel, friction, config.longFriction);
+  const gravityAlongRoad = airborne ? 0 : -9.81 * Math.sin(localContact.pitch);
+  speed = Math.max(0, speed + (tireAccel + gravityAlongRoad + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
   direction += game.steeringYawRate(speed, side, airborne, remainingOil) * dt;
@@ -1043,6 +1050,7 @@ function connect() {
     distance = 0;
     speed = 0;
     game.resetGear();
+    normalAccel = 9.81;
     direction = travel = verticalSpeed = 0;
     airborne = false;
     lateral = (slot - 2.5) * 1.9;
@@ -1123,6 +1131,7 @@ function connect() {
         lateral = lane;
         direction = travel = yaw;
         height = game.contacts(distance, lateral, direction, localContact).height;
+        normalAccel = 9.81;
         verticalSpeed = 0;
         airborne = false;
         lastPosition = null;
