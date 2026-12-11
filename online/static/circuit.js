@@ -102,13 +102,23 @@ async function loadGame() {
   if (!courseResponse.ok || !engineResponse.ok)
     throw Error("Prepare the game assets on the host first.");
   const course = await courseResponse.json();
-  const [{ instance }, ...models] = await Promise.all([
+  const textures = new Map();
+  const loader = new T.TextureLoader();
+  async function loadTexture(file) {
+    const tex = await loader.loadAsync(base + file);
+    tex.flipY = false;
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    textures.set(file, tex);
+  }
+  const [{ instance }, models] = await Promise.all([
     engineResponse.arrayBuffer().then(bytes => WebAssembly.instantiate(bytes)),
-    ...(course.modelFiles ?? []).map(async file => {
+    Promise.all((course.modelFiles ?? []).map(async file => {
       const response = await fetch(base + file);
       if (!response.ok) throw Error("Could not load the circuit models. Reload to try again.");
       return response.json();
-    }),
+    })),
+    Promise.all([...new Set(Object.values(course.textures))].map(loadTexture)),
   ]);
   Object.assign(course.models, ...models);
   const engine = instance.exports;
@@ -290,16 +300,6 @@ async function loadGame() {
       );
     return geometry.get(model);
   }
-  const textures = new Map();
-  const loader = new T.TextureLoader();
-  async function loadTexture(file) {
-    const tex = await loader.loadAsync(base + file);
-    tex.flipY = false;
-    tex.colorSpace = T.SRGBColorSpace;
-    tex.wrapS = tex.wrapT = T.RepeatWrapping;
-    textures.set(file, tex);
-  }
-  await Promise.all([...new Set(Object.values(course.textures))].map(loadTexture));
   const driverModels = new Map();
   const driverOpacity = {};
   async function loadDriver(id) {

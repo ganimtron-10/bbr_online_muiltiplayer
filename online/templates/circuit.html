@@ -1,5 +1,10 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{courses[course].name}} · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css">{% for file in courses[course].get("modelFiles", []) %}<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=file)}}">{% endfor %}</head>
+<title>{{courses[course].name}} · Beach Buggy Racing</title><link rel="stylesheet" href="/static/circuit.css">
+<link rel="modulepreload" href="/static/circuit.js">
+<link rel="modulepreload" href="{{url_for('game_asset', asset='three.module.min.js')}}">
+<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=courses[course].file)}}">
+<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset='engine.wasm')}}">
+{% for file in courses[course].get("modelFiles", []) %}<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=file)}}">{% endfor %}</head>
 <body data-course="{{course}}" data-course-file="{{courses[course].file}}" data-room="{{room}}" data-host="{{1 if host else 0}}">
 <canvas id="view" aria-label="{{courses[course].name}} racing circuit"></canvas>
 <header><strong>{{courses[course].name}}</strong><span id="hud">Loading circuit…</span><span id="standing" hidden></span><button id="ghost" hidden>Ghost Ride (Q)</button><button id="boost" hidden>Boost (E)</button><audio id="soundtrack" preload="none"></audio><button id="engine-sound" hidden aria-pressed="false">Engine</button><button id="music" hidden aria-pressed="false">Music</button><div id="line-map" role="group" aria-label="Lap progress" hidden><img class="start-flag" alt=""><img class="end-flag" alt=""></div></header>
