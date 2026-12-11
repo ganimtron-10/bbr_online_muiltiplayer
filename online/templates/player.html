@@ -7,19 +7,7 @@
     <link rel="stylesheet" href="/static/styles.css">
     <script src="/static/socket.io.min.js"></script>
     <script>
-      window.BBR_RTC_CONFIG = {
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          {
-            urls: [
-              "turn:2play.someless.top:3478?transport=udp",
-              "turn:2play.someless.top:3478?transport=tcp"
-            ],
-            username: "bbr",
-            credential: "db8b7c6a319cdacdd32f00aa153667b6"
-          }
-        ]
-      };
+      window.BBR_RTC_CONFIG = { iceServers: {{ ice_servers|tojson }} };
     </script>
   </head>
   <body class="page-player">

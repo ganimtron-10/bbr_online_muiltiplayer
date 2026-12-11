@@ -420,6 +420,8 @@ function bindSocket() {
     setDot(els.hostDot, false);
     els.hostStatus.textContent = `${hostLabel()} left`;
     closePeer();
+    socket.disconnect();
+    showJoinRetry("Host closed the room.");
   });
 
   socket.on("signal:from-host", async ({ payload }) => {

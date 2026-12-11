@@ -9,3 +9,5 @@ __pycache__/
 .env
 Thumbs.db
 .DS_Store
+
+/web-engine/*.wasm

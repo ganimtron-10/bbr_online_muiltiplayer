@@ -10,8 +10,9 @@ services:
       - "8000"
     environment:
       # Change this to your real HTTPS domain on the VPS.
-      PUBLIC_URL: "https://2play.someless.top"
-      SECRET_KEY: "change-this-secret-key"
+      PUBLIC_URL: "${PUBLIC_URL:?set the public HTTPS origin}"
+      SECRET_KEY: "${SECRET_KEY:?set a random secret}"
+      ICE_SERVERS: '[{"urls":"stun:${TURN_HOST}:3478"},{"urls":["turn:${TURN_HOST}:3478?transport=udp","turn:${TURN_HOST}:3478?transport=tcp"],"username":"bbr","credential":"${TURN_PASSWORD:?set a relay password}"}]'
       MAX_REMOTE_PLAYERS: "3"
     volumes:
       # Live-link app files so edits take effect after a container restart.
@@ -33,9 +34,9 @@ services:
       --listening-port=3478
       --fingerprint
       --lt-cred-mech
-      --user=bbr:db8b7c6a319cdacdd32f00aa153667b6
-      --realm=2play.someless.top
-      --external-ip=$$(detect-external-ip)
+      --user=bbr:${TURN_PASSWORD}
+      --realm=${TURN_HOST:?set the relay hostname}
+      --external-ip=${TURN_PUBLIC_IP:?set the public relay IP}
       --min-port=49160
       --max-port=49200
       --no-multicast-peers

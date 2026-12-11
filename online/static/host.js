@@ -230,6 +230,8 @@ function bindSocket(serverUrl) {
   socket.on("connect", () => {
     socket.emit("host:join", {
       roomCode,
+      listed: $("listed").checked,
+      remoteLimit: Number($("remoteLimit").value),
       name: els.hostName.value.trim() || "Host"
     });
     els.serverStatus.textContent = "Server connected";
@@ -241,18 +243,27 @@ function bindSocket(serverUrl) {
   });
 
   socket.on("disconnect", () => {
+    $("listed").disabled = false;
+    $("remoteLimit").disabled = false;
+    els.copyInvite.disabled = true;
     els.serverStatus.textContent = "Server disconnected";
     setDot(els.serverDot, false);
     setBtn(els.connectServer, "", "Reconnect Server", false);
   });
 
   socket.on("host:joined", ({ playUrl }) => {
+    $("listed").disabled = true;
+    $("remoteLimit").disabled = true;
     inviteUrl = playUrl || `${serverUrl}/play/${roomCode}`;
     els.copyInvite.disabled = false;
     log(`Invite: ${inviteUrl}`);
   });
 
   socket.on("room:state", renderRoom);
+  socket.on("error:message", (message) => {
+    log(message);
+    socket.disconnect();
+  });
   socket.on("host:replaced", () => log("Another host joined this room."));
 
   socket.on("player:joined", async (player) => {
@@ -307,7 +318,7 @@ async function startCapture() {
       for (const playerId of peers.keys()) closePeer(playerId);
     });
 
-    for (const peer of peers.values()) {
+    for (const peer of [...peers.values()]) {
       await createPeer(peer.player);
     }
   } catch (error) {

@@ -986,3 +986,13 @@ h2 {
     align-items: center;
   }
 }
+
+.lobby main { max-width: 42rem; margin: 8vh auto; padding: 1.5rem; }
+.lobby h1 { font-size: clamp(2rem, 7vw, 4rem); line-height: 1; }
+.lobby a { color: var(--accent); }
+.lobby form { margin: 2rem 0; }
+.lobby form div, .race-row { display: flex; gap: .75rem; align-items: center; }
+.lobby form input { width: 12rem; max-width: 55%; }
+.lobby .create-race, .race-row { padding: .8rem 1rem; border-radius: 8px; }
+.lobby .create-race { display: inline-block; background: var(--accent); color: #071b15; font-weight: 700; }
+.lobby .race-row { background: var(--panel); justify-content: space-between; margin-bottom: .5rem; }

@@ -7,19 +7,7 @@
     <link rel="stylesheet" href="/static/styles.css">
     <script src="/static/socket.io.min.js"></script>
     <script>
-      window.BBR_RTC_CONFIG = {
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          {
-            urls: [
-              "turn:2play.someless.top:3478?transport=udp",
-              "turn:2play.someless.top:3478?transport=tcp"
-            ],
-            username: "bbr",
-            credential: "db8b7c6a319cdacdd32f00aa153667b6"
-          }
-        ]
-      };
+      window.BBR_RTC_CONFIG = { iceServers: {{ ice_servers|tojson }} };
     </script>
   </head>
   <body class="page-host">
@@ -35,6 +23,10 @@
           <div id="roomCode" class="room-code">{{ room_code|default("------") }}</div>
           <input id="serverUrl" value="{{ public_url|default("") }}" placeholder="Signal server URL, e.g. https://your-vps.example">
           <input id="hostName" value="Host" maxlength="24">
+          <label class="field-label">Racers including host
+            <select id="remoteLimit">{% for n in range(1, max_guests + 1) %}<option value="{{ n }}" {% if n == max_guests %}selected{% endif %}>{{ n + 1 }}</option>{% endfor %}</select>
+          </label>
+          <label><input type="checkbox" id="listed"> List in public lobby</label>
           <button id="connectServer">Connect Server</button>
           <button id="copyInvite" class="secondary" disabled>Copy Player Link</button>
         </section>

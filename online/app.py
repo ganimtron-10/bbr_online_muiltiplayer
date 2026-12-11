@@ -1,20 +1,28 @@
 from __future__ import annotations
 
+import json
 import os
+import re
+from functools import wraps
+from threading import RLock
 import secrets
 import time
 from dataclasses import dataclass, field
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
-from flask_socketio import SocketIO, emit, join_room
+from flask_socketio import SocketIO, close_room, emit, join_room
 
 
 PORT = int(os.environ.get("PORT", "8080"))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-MAX_REMOTE_PLAYERS = int(os.environ.get("MAX_REMOTE_PLAYERS", "3"))
+MAX_REMOTE_PLAYERS = min(3, max(1, int(os.environ.get("MAX_REMOTE_PLAYERS", "3"))))
+ROOM_CODE = re.compile(r"[A-Z0-9_-]{1,32}")
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", secrets.token_hex(16))
+app.jinja_env.globals["ice_servers"] = json.loads(os.environ.get(
+    "ICE_SERVERS", '[{"urls":"stun:stun.l.google.com:19302"}]'
+))
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 
 
@@ -30,12 +38,25 @@ class Room:
     code: str
     host_id: str | None = None
     host_name: str = "Host"
+    listed: bool = False
+    remote_limit: int = MAX_REMOTE_PLAYERS
     players: dict[str, Player] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
 
 
 rooms: dict[str, Room] = {}
 clients: dict[str, dict[str, object]] = {}
+
+
+room_lock = RLock()
+
+
+def synchronized(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        with room_lock:
+            return handler(*args, **kwargs)
+    return wrapped
 
 
 def make_room_code() -> str:
@@ -69,7 +90,7 @@ def public_room(room: Room) -> dict[str, object]:
 
 def first_open_slot(room: Room) -> int | None:
     used = {player.slot for player in room.players.values()}
-    for slot in range(2, 2 + MAX_REMOTE_PLAYERS):
+    for slot in range(2, 2 + room.remote_limit):
         if slot not in used:
             return slot
     return None
@@ -86,13 +107,31 @@ def origin_url() -> str:
 
 
 @app.get("/")
+@synchronized
 def index():
+    available = sorted(
+        (room for room in rooms.values() if room.listed and room.host_id and first_open_slot(room)),
+        key=lambda room: room.created_at,
+    )
+    return render_template("lobby.html", available=available)
+
+
+@app.get("/join")
+def join_by_code():
+    code = request.args.get("code", "").strip().upper()
+    if not ROOM_CODE.fullmatch(code):
+        return "Enter a valid room code.", 400
+    return redirect(url_for("play", room=code))
+
+
+@app.get("/create")
+def create():
     return redirect(url_for("host", room=make_room_code()))
 
 
 @app.get("/host/<room>")
 def host(room: str):
-    return render_template("host.html", room_code=room.upper(), public_url=PUBLIC_URL)
+    return render_template("host.html", room_code=room.upper(), public_url=PUBLIC_URL, max_guests=MAX_REMOTE_PLAYERS)
 
 
 @app.get("/play/<room>")
@@ -106,16 +145,23 @@ def health():
 
 
 @socketio.on("host:join")
+@synchronized
 def host_join(data):
     sid = request.sid
     code = str(data.get("roomCode", "")).strip().upper()
-    if not code:
-        emit("error:message", "Missing room code.")
+    if not ROOM_CODE.fullmatch(code) or sid in clients:
+        emit("error:message", "Invalid room code or session already joined.")
         return
-
+    if code in rooms and (rooms[code].host_id or rooms[code].players):
+        emit("error:message", "That room is in use. Create a new room.")
+        return
+    limit = data.get("remoteLimit", MAX_REMOTE_PLAYERS)
+    if type(limit) is not int or not 1 <= limit <= MAX_REMOTE_PLAYERS:
+        emit("error:message", "Invalid player limit.")
+        return
     room = room_state(code)
-    if room.host_id and room.host_id != sid:
-        socketio.emit("host:replaced", to=room.host_id)
+    room.remote_limit = limit
+    room.listed = data.get("listed") is True
 
     join_room(code)
     clients[sid] = {"roomCode": code, "role": "host"}
@@ -133,12 +179,17 @@ def host_join(data):
 
 
 @socketio.on("player:join")
+@synchronized
 def player_join(data):
     sid = request.sid
     code = str(data.get("roomCode", "")).strip().upper()
     room = rooms.get(code)
     if room is None or not room.host_id:
         emit("join:rejected", "No host is waiting in that room.")
+        return
+
+    if sid in clients:
+        emit("join:rejected", "Already joined a room.")
         return
 
     slot = first_open_slot(room)
@@ -162,10 +213,11 @@ def player_join(data):
 
 
 @socketio.on("signal:to-host")
+@synchronized
 def signal_to_host(data):
     code = str(data.get("roomCode", "")).strip().upper()
     room = rooms.get(code)
-    if room is None or not room.host_id:
+    if room is None or not room.host_id or request.sid not in room.players:
         return
     socketio.emit(
         "signal:from-player",
@@ -175,9 +227,12 @@ def signal_to_host(data):
 
 
 @socketio.on("signal:to-player")
+@synchronized
 def signal_to_player(data):
     player_id = data.get("playerId")
-    if player_id:
+    client = clients.get(request.sid, {})
+    room = rooms.get(client.get("roomCode"))
+    if room and room.host_id == request.sid and player_id in room.players:
         socketio.emit(
             "signal:from-host",
             {"hostId": request.sid, "payload": data.get("payload")},
@@ -186,6 +241,7 @@ def signal_to_player(data):
 
 
 @socketio.on("disconnect")
+@synchronized
 def disconnect():
     sid = request.sid
     client = clients.pop(sid, None)
@@ -200,6 +256,11 @@ def disconnect():
     if client.get("role") == "host" and room.host_id == sid:
         room.host_id = None
         socketio.emit("host:left", to=code)
+        for player_id in room.players:
+            clients.pop(player_id, None)
+        close_room(code)
+        rooms.pop(code)
+        return
 
     if client.get("role") == "player":
         player = room.players.pop(sid, None)
