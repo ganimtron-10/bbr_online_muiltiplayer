@@ -147,6 +147,7 @@ async function loadGame() {
     powerPreference: "low-power",
   });
   const scene = new T.Scene();
+  let sceneChanged = true;
   const environment = course.environment ?? {};
   scene.background = new T.Color(environment["Fog Color"] ?? 0x9fd7da);
   scene.fog = new T.Fog(
@@ -478,8 +479,13 @@ async function loadGame() {
       loadTexture(motion.blurTexture).catch(() => {});
     }
     const blurMap = blur && textures.get(motion.blurTexture);
-    for (const wheels of group.userData.wheels) wheels.material.map = blurMap || wheels.userData.sharpMap;
-    if (group.userData.wheelDistance === along && group.userData.wheelSteer === steer) return;
+    for (const wheels of group.userData.wheels) {
+      const map = blurMap || wheels.userData.sharpMap;
+      if (wheels.material.map !== map) sceneChanged = true;
+      wheels.material.map = map;
+    }
+    if (Math.abs(group.userData.wheelDistance - along) < 1e-7 && group.userData.wheelSteer === steer) return;
+    sceneChanged = true;
     group.userData.wheelDistance = along;
     group.userData.wheelSteer = steer;
     const spin = -along / motion.radius;
@@ -512,6 +518,7 @@ async function loadGame() {
         );
       };
       body.needsUpdate = true;
+      sceneChanged = true;
       if (!racing) draw(1);
     }).catch(() => {
       if (group.parent && !racing) status("Decal could not load.");
@@ -533,6 +540,7 @@ async function loadGame() {
       }
     }
     function seatDriver(model) {
+      sceneChanged = true;
       for (const { geo, name } of parts(model)) {
         const driver = new T.Mesh(geo, material(0xffffff, name));
         if (name in driverOpacity) {
@@ -585,6 +593,7 @@ async function loadGame() {
   const boostColor = new T.Color(0xffc236), oilColor = new T.Color(0xb789ff);
   let markerLap = -1;
   function refreshMarkers(lap) {
+    sceneChanged = true;
     let count = 0;
     for (const [index, [d, l]] of (course.pickups ?? []).entries()) {
       if (collected.has(lap + ":" + index)) continue;
@@ -605,7 +614,7 @@ async function loadGame() {
   let slickMaterial;
   function addSlick(id, along, across) {
     if (!slickMaterial) slickMaterial = new T.MeshBasicMaterial({
-      map: loader.load(base + "oil.webp"), transparent: true, depthWrite: false,
+      map: loader.load(base + "oil.webp", () => { sceneChanged = true; }), transparent: true, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -2, side: T.DoubleSide,
     });
     const points = [];
@@ -620,12 +629,14 @@ async function loadGame() {
     geo.setAttribute("uv", new T.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
     geo.setIndex([0, 2, 1, 1, 2, 3]);
     const decal = new T.Mesh(geo, slickMaterial);
+    sceneChanged = true;
     scene.add(decal);
     slicks.set(id, decal);
   }
   function removeSlick(id) {
     const decal = slicks.get(id);
     if (!decal) return;
+    sceneChanged = true;
     scene.remove(decal);
     decal.geometry.dispose();
     slicks.delete(id);
@@ -634,6 +645,7 @@ async function loadGame() {
     for (const id of slicks.keys()) removeSlick(id);
   }
   function removeKart(group) {
+    sceneChanged = true;
     scene.remove(group);
     for (const part of group.children) {
       if (part.isInstancedMesh) part.dispose();
@@ -653,9 +665,24 @@ async function loadGame() {
     );
     return p;
   }
+  function trackTransform(object) {
+    object.updateMatrix();
+    const previous = object.userData.renderedMatrix;
+    // Interpolation can oscillate in the last few bits after a kart has settled.
+    if (previous && object.matrix.elements.every((value, i) => Math.abs(value - previous.elements[i]) < 1e-7)) return;
+    if (previous) previous.copy(object.matrix);
+    else object.userData.renderedMatrix = object.matrix.clone();
+    sceneChanged = true;
+  }
   const target = new T.Vector3();
   let cameraReady = false;
-  function draw(dt) {
+  let renderedLastFrame = false;
+  function draw(dt, frameInterval) {
+    if (document.hidden) {
+      sceneChanged = true;
+      renderedLastFrame = false;
+      return;
+    }
     markerMesh.visible = racing && pickupMode;
     const lap = Math.floor(distance / length);
     if (markerMesh.visible && markerLap !== lap) refreshMarkers(lap);
@@ -690,13 +717,24 @@ async function loadGame() {
       p.y + 5 * Math.sin(p.angle),
       p.z + 1,
     );
+    trackTransform(camera);
+    trackTransform(local);
+    for (const remote of remotes.values()) trackTransform(remote.model);
+    if (!sceneChanged && racing) {
+      renderedLastFrame = false;
+      return;
+    }
+    if (renderedLastFrame && frameInterval !== undefined) adaptResolution(frameInterval);
     positionSky();
     cullScenery();
     renderer.render(scene, camera);
+    renderedLastFrame = true;
+    sceneChanged = false;
   }
   const renderScales = [1, 0.8, 0.65, 0.5];
   let quality = 0, sampleMs = 0, sampleFrames = 0, fastWindows = 0;
   function sizeBuffer() {
+    sceneChanged = true;
     const ratio = Math.min(devicePixelRatio, 1.5, Math.sqrt(921600 / (innerWidth * innerHeight)));
     renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio * renderScales[quality]);
   }
@@ -725,6 +763,7 @@ async function loadGame() {
     camera.updateProjectionMatrix();
     draw(1);
   }
+  $("view").addEventListener("webglcontextrestored", resize);
   addEventListener("resize", resize);
   resize();
   mem.setUint32(512 + 0x128, 896, true);
@@ -754,7 +793,6 @@ async function loadGame() {
   const damping = 4 * course.handling.damping / course.handling.mass;
   return {
     draw,
-    adaptResolution,
     sample,
     kart,
     length,
@@ -763,6 +801,7 @@ async function loadGame() {
     setGhost(id, active) {
       const model = id === socket.id ? local : remotes.get(id)?.model;
       if (!model) return;
+      sceneChanged = true;
       model.userData.ghost = active;
       for (const part of model.children) ghostMaterial(part.material, active);
     },
@@ -946,9 +985,9 @@ function tick(now) {
     lastMapUpdate = now;
   }
   if (now >= nextDraw - 0.5) {
-    game.adaptResolution(now - lastDraw);
     if (!results.has(socket.id)) showStanding(now);
-    game.draw(Math.min(0.1, (now - lastDraw) / 1000));
+    const interval = now - lastDraw;
+    game.draw(Math.min(0.1, interval / 1000), interval);
     lastDraw = now;
     nextDraw += 1000 / 30;
     if (nextDraw <= now) nextDraw = now + 1000 / 30;
@@ -1137,7 +1176,7 @@ function connect() {
     lastPosition = null;
     accumulator = 0;
     racing = true;
-    frame = requestAnimationFrame(tick);
+    if (!document.hidden) frame = requestAnimationFrame(tick);
   });
   socket.on("race:pickup", ([id, lap, index, item = "boost"]) => {
     collected.add(lap + ":" + index);
@@ -1348,8 +1387,15 @@ for (const button of document.querySelectorAll("[data-key]")) {
 }
 addEventListener("blur", releaseControls);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) releaseControls();
-  else if (racing) last = performance.now();
+  cancelAnimationFrame(frame);
+  if (document.hidden) {
+    releaseControls();
+  } else if (racing) {
+    last = nextDraw = performance.now();
+    frame = requestAnimationFrame(tick);
+  } else {
+    game?.draw(1);
+  }
 });
 const garageFields = ["driver", "body", "paint", "decal"].map($).filter(Boolean);
 function previewGarage() {

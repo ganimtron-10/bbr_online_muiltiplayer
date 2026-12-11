@@ -42,3 +42,11 @@ Hosts can enable pickups and optionally include oil slicks. The importer reads m
 A 16-second Paradise Beach race with four Chromium clients measured 2.25% of one CPU core for the Gunicorn server processes after startup. Each driver received 210 peer position updates during that sample. During a separate four-second stationary interval in the same room, each received 10 or 11 peer updates. This measures one active room under the observed update rate.
 
 For scenery models placed four or more times, the browser checks each copy against the camera view. Visible copies share a transform buffer across model parts. At 640 × 400, this reduced the Paradise Beach grid preview from 69,083 submitted triangles to 12,042 and from 53 draw calls to 38. The grid and four sampled driving views on each of three circuits produced identical screenshot pixels before and after the change. Device frame rates depend on the browser and GPU.
+
+During a visible race, each client retains the last rendered view while the karts, camera and visible scene are unchanged. Driving simulation, countdowns and network updates continue. Steering, movement, pickups, ability effects, loaded skins and canvas resizing can trigger a redraw. Hiding the tab releases the controls and cancels its race animation callback. Returning to the tab resumes from the current simulation time.
+
+To run the two-browser parked-race regression against a prepared server, install Playwright in a test environment and run from the repository root:
+
+    python -m pip install playwright
+    python -m playwright install chromium
+    BBR_TEST_URL=http://127.0.0.1:4391 python -m unittest discover -s online/tests -p test_parked_race.py
