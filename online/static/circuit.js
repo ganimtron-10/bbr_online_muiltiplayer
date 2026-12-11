@@ -79,6 +79,8 @@ let distance = 0,
 let last = 0,
   accumulator = 0,
   lastSend = 0,
+  lastPosition = null,
+  lastBroadcast = 0,
   goAt = 0,
   lastDraw = 0;
 
@@ -324,8 +326,7 @@ async function loadGame() {
     if (/sand|shore/.test(name)) return 0xe4bf89;
     return 0xb5885a;
   }
-  const placements = new Map();
-  for (const [model, poses] of course.scenery) {
+  function worldMatrix(poses) {
     const matrix = new T.Matrix4();
     for (const [position, rotation, scale] of poses) {
       const obj = new T.Object3D();
@@ -335,6 +336,41 @@ async function loadGame() {
       obj.updateMatrix();
       matrix.multiply(obj.matrix);
     }
+    return matrix;
+  }
+  const skyboxes = (environment.skies ?? []).map(sky => {
+    const group = new T.Group();
+    group.name = sky.model;
+    worldMatrix(sky.chain).decompose(group.position, group.quaternion, group.scale);
+    for (const { geo, name } of parts(sky.model)) {
+      const material = new T.MeshBasicMaterial({
+        map: textures.get(course.textures[name]), side: T.DoubleSide,
+        depthWrite: false, depthTest: false, fog: false,
+      });
+      const dome = new T.Mesh(geo, material);
+      dome.renderOrder = -1;
+      group.add(dome);
+    }
+    scene.add(group);
+    return { group, height: sky.height, boxes: (sky.zones ?? []).map(chain => worldMatrix(chain).invert()) };
+  });
+  const zonePoint = new T.Vector3();
+  function positionSky() {
+    if (!skyboxes.length) return;
+    let active = skyboxes[0];
+    for (let i = 1; i < skyboxes.length; i++) {
+      if (skyboxes[i].boxes.some(inverse => {
+        zonePoint.copy(camera.position).applyMatrix4(inverse);
+        return Math.max(Math.abs(zonePoint.x), Math.abs(zonePoint.y), Math.abs(zonePoint.z)) < 1;
+      })) active = skyboxes[i];
+    }
+    for (const sky of skyboxes) sky.group.visible = sky === active;
+    active.group.position.copy(camera.position);
+    active.group.position.z += active.height;
+  }
+  const placements = new Map();
+  for (const [model, poses] of course.scenery) {
+    const matrix = worldMatrix(poses);
     if (!placements.has(model)) placements.set(model, []);
     placements.get(model).push(matrix);
   }
@@ -576,6 +612,7 @@ async function loadGame() {
       p.y + 5 * Math.sin(p.angle),
       p.z + 1,
     );
+    positionSky();
     renderer.render(scene, camera);
   }
   function resize() {
@@ -748,7 +785,13 @@ function tick(now) {
       const steer = steerInput();
       if (airborne || steer) position.push(airborne ? Math.round((height - localContact.height) * 100) / 100 : 0);
       if (steer) position.push(steer);
-      socket.volatile.emit("race:position", position);
+      const changed = !lastPosition || position.length !== lastPosition.length ||
+        position.some((value, index) => value !== lastPosition[index]);
+      if (changed || now - lastBroadcast >= 1000) {
+        socket.volatile.emit("race:position", position);
+        lastPosition = position;
+        lastBroadcast = now;
+      }
       lastSend = now;
     }
   }
@@ -952,6 +995,7 @@ function connect() {
     $("touch").hidden = !matchMedia("(pointer:coarse)").matches;
     last = performance.now();
     goAt = last + 2000;
+    lastPosition = null;
     accumulator = 0;
     racing = true;
     frame = requestAnimationFrame(tick);

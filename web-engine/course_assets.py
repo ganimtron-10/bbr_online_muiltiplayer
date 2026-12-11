@@ -162,7 +162,10 @@ def mesh(data, assets):
         key = "VuMaterialAsset/" + material
         shader = assets.read(key) if key in assets.files else b""
         vertex_shader = shader[4 : 4 + int.from_bytes(shader[:4], "little")]
-        uv_offsets.append(20 if b"attribute vec3 aTangent;" in vertex_shader else 16)
+        if b"uniform sampler2D SkyTexture;" in shader:
+            uv_offsets.append(12)
+        else:
+            uv_offsets.append(20 if b"attribute vec3 aTangent;" in vertex_shader else 16)
     parts = []
     for buf, material, low, high, first, triangles in groups:
         positions, indices, vertices, stride = buffers[buf]
@@ -285,7 +288,7 @@ def pickup_locations(assets, course, route):
     return sorted(markers)
 
 
-def write_texture(assets, asset, out):
+def write_texture(assets, asset, out, limit=256):
     key = "VuTextureAsset/" + asset
     if key not in assets.files:
         return None
@@ -300,7 +303,7 @@ def write_texture(assets, asset, out):
     image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA").convert(
         "RGB"
     )
-    image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+    image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
     encoded = io.BytesIO()
     image.save(encoded, format="WEBP", quality=82)
     content = encoded.getvalue()
@@ -318,7 +321,8 @@ def write_textures(assets, models, out):
         if key not in assets.files:
             continue
         shader = assets.read(key)
-        tag = b"DiffuseTexture\0"
+        sky = b"uniform sampler2D SkyTexture;" in shader
+        tag = b"SkyTexture\0" if sky else b"DiffuseTexture\0"
         i = shader.rfind(tag)
         if i < 0:
             continue
@@ -327,7 +331,7 @@ def write_textures(assets, models, out):
             .split(b"\0", 1)[0]
             .decode("ascii", errors="replace")
         )
-        filename = write_texture(assets, asset, out)
+        filename = write_texture(assets, asset, out, 512 if sky else 256)
         if filename:
             textures[material.lower()] = filename
     return textures
@@ -355,6 +359,8 @@ def build_course(assets, course, out, playlist, mesh_cache):
     template_models = {}
     ramp_colliders = {}
     environment = {}
+    skies = []
+    zone_boxes = []
 
     def load_model(draw):
         model = draw.get("LOD 1 Model Asset") or draw.get("Model Asset")
@@ -368,7 +374,7 @@ def build_course(assets, course, out, playlist, mesh_cache):
                 return None
         return model
 
-    def visit(node, ancestors):
+    def visit(node, ancestors, zone=0):
         data = node.get("data", {})
         components = data.get("Components", {})
         props = components.get("VuTransformComponent", {}).get("Properties", {})
@@ -379,8 +385,17 @@ def build_course(assets, course, out, playlist, mesh_cache):
         ]
         chain = ancestors + [pose] if props else ancestors
         kind = node["type"]
+        settings = data.get("Properties", {})
+        if kind == "VuZoneEntity":
+            zone = settings.get("Zone", 1)
+        if kind == "VuZoneMaskBoxEntity":
+            zone_boxes.append((chain, [int(k) for k, v in settings.items() if k.isdigit() and v]))
+        if kind == "VuSkyBoxEntity":
+            model = settings["Model Asset"]
+            models[model] = read_mesh(model)
+            skies.append({"model": model, "zone": zone, "chain": chain,
+                          "height": settings.get("Height Offset", 0)})
         if kind == "VuGlobalGfxSettingsEntity":
-            settings = data.get("Properties", {})
             for name in ("Fog Color", "Water Ambient Color"):
                 if name in settings:
                     rgb = settings[name]
@@ -421,7 +436,7 @@ def build_course(assets, course, out, playlist, mesh_cache):
                     road_surface.add(assets, ramp_colliders[kind], chain, ramp=True)
         if kind.startswith("#Tile/"):
             tile = document(assets.read("VuTemplateAsset/" + kind[1:]))
-            visit(tile["RootEntity"], chain)
+            visit(tile["RootEntity"], chain, zone)
         draw = components.get("Vu3dDrawStaticModelComponent", {}).get("Properties", {})
         if draw:
             model = load_model(draw)
@@ -436,10 +451,14 @@ def build_course(assets, course, out, playlist, mesh_cache):
         children = data.get("ChildEntities", [])
         if isinstance(children, list):
             for child in children:
-                visit(child, chain)
+                visit(child, chain, zone)
 
     starts = []
     visit(root, [])
+    if skies:
+        for sky in skies[1:]:
+            sky["zones"] = [chain for chain, mask in zone_boxes if sky["zone"] in mask]
+        environment["skies"] = skies
     (start,) = starts
     route = []
     seen = set()

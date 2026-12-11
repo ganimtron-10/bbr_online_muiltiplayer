@@ -6,11 +6,11 @@ from course_assets import mesh
 
 
 class ModelUvTests(unittest.TestCase):
-    def test_packed_tangent_precedes_texture_coordinates(self):
-        for has_tangent in (False, True):
-            with self.subTest(has_tangent=has_tangent):
-                shader = b"attribute vec3 aNormal;"
-                if has_tangent:
+    def test_uv_offsets_for_sky_normal_and_tangent_layouts(self):
+        for layout in ("sky", "normal", "tangent"):
+            with self.subTest(layout=layout):
+                shader = b"uniform sampler2D SkyTexture;" if layout == "sky" else b"attribute vec3 aNormal;"
+                if layout == "tangent":
                     shader += b"attribute vec3 aTangent;"
                 shader += b"attribute vec2 aTexCoord0;"
                 material = struct.pack("<I", len(shader)) + shader
@@ -19,8 +19,9 @@ class ModelUvTests(unittest.TestCase):
                 assets = SimpleNamespace(files=files, read=files.__getitem__)
 
                 vertices = b"".join(
-                    struct.pack("<3fI", u, v, 0, 0)
-                    + (bytes(4) if has_tangent else b"")
+                    struct.pack("<3f", u, v, 0)
+                    + (bytes(4) if layout != "sky" else b"")
+                    + (bytes(4) if layout == "tangent" else b"")
                     + struct.pack("<2f", u, v)
                     for u, v in [(0, 0), (1, 0), (0, 1)]
                 )
