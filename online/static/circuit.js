@@ -1,3 +1,4 @@
+import { createLineMap } from "./line-map.mjs";
 import { wheelContactSampler } from "./wheel-contacts.mjs";
 import { engineAudio } from "./engine-audio.js";
 
@@ -48,7 +49,7 @@ const colors = [0xf05c3e, 0x42a9df, 0xfbd05a, 0x9dc868];
 const remotes = new Map();
 const results = new Map();
 const racerNames = new Map();
-let nextFinishReport = 0;
+let nextFinishReport = 0, lastMapUpdate = 0;
 let ghostConfig, selectedDriver;
 const ghostEnds = new Map();
 let socket,
@@ -653,6 +654,7 @@ async function loadGame() {
     boost: course.boost,
     oil: course.oil, addSlick, removeSlick, clearSlicks,
     refreshMarkers,
+    lineMap: createLineMap($("line-map"), course.lineMap, base),
     handling: course.handling,
     playlist: course.playlist ?? [],
   };
@@ -773,6 +775,10 @@ function tick(now) {
           (ghostEnds.has(socket.id) ? " · Ghost Ride" : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
+  if (now - lastMapUpdate >= 100) {
+    game.lineMap?.update(socket.id, distance, game.length, laps, remotes);
+    lastMapUpdate = now;
+  }
   if (now - lastDraw >= 1000 / 30 - 1) {
     if (!results.has(socket.id)) showStanding(now);
     game.draw(Math.min(0.1, (now - lastDraw) / 1000));
@@ -786,6 +792,7 @@ function clearGhosts() {
   $("ghost").hidden = true;
 }
 function stop() {
+  game.lineMap?.stop();
   clearGhosts();
   $("standing").hidden = true;
   $("boost").hidden = true;
@@ -811,6 +818,7 @@ function updateRoom(room) {
     if (!drivers.some((p) => p.id === id)) {
       game.removeKart(r.model);
       remotes.delete(id);
+      game.lineMap?.remove(id);
       if (!results.has(id)) racerNames.delete(id);
     }
   for (const p of drivers) {
@@ -931,6 +939,15 @@ function connect() {
       r.d = r.targetD = r.yaw = r.targetYaw = r.lift = r.targetLift = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
     }
+    const marker = (id, driver, seat) => ({
+      id, driver, local: id === socket.id, name: racerNames.get(id),
+      color: "#" + colors[seat - 1].toString(16).padStart(6, "0"),
+    });
+    game.lineMap?.start([
+      marker(socket.id, selectedDriver, slot),
+      ...Array.from(remotes, ([id, rival]) => marker(id, rival.model.userData.driverId, rival.slot)),
+    ]);
+    lastMapUpdate = 0;
     $("panel").hidden = true;
     $("touch").hidden = !matchMedia("(pointer:coarse)").matches;
     last = performance.now();

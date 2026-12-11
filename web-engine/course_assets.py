@@ -563,6 +563,42 @@ def write_course_bundles(out, courses, bundles, meshes):
         file.with_suffix(".json.gz").write_bytes(gzip.compress(content, compresslevel=6, mtime=0))
 
 
+def prepare_line_map(assets, out):
+    root = document(assets.read("VuTemplateAsset/UI/HUD_RaceElements"))["RootEntity"]
+    nodes = {}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        nodes[node.get("name")] = node["data"].get("Properties", {})
+        pending.extend(node["data"].get("ChildEntities", []))
+
+    def icon(asset, size):
+        data = assets.read("VuTextureAsset/" + asset)
+        width, height = struct.unpack_from("<II", data, 46)
+        if struct.unpack_from("<I", data, 33)[0] != 0x83F3:
+            raise ValueError(f"Unsupported race HUD texture: {asset}")
+        rgba = texture2ddecoder.decode_bc3(data[70:], width, height)
+        image = Image.frombytes("RGBA", (width, height), rgba, "raw", "BGRA")
+        image.thumbnail(size, Image.Resampling.LANCZOS)
+        encoded = io.BytesIO()
+        image.save(encoded, format="WEBP", quality=86)
+        content = encoded.getvalue()
+        filename = "texture-" + hashlib.sha256(content).hexdigest()[:32] + ".webp"
+        (out / filename).write_bytes(content)
+        return filename
+
+    layout = nodes["LineMap01"]
+    drivers = document(assets.read("VuDBAsset/DriverDB"))
+    return {
+        "flag": icon(nodes["LineMap FlagR"]["Texture Asset"], (64, 64)),
+        "emptyFlag": icon(nodes["LineMap FlagR_empty"]["Texture Asset"], (64, 64)),
+        "bar": icon(nodes["LineMap back"]["Texture Asset"], (460, 16)),
+        "localSize": layout["Owner Size"]["X"], "peerSize": layout["Opponent Size"]["X"],
+        "otherLapAlpha": layout["Different Lap Color"]["A"] / 255,
+        "portraits": {k: icon(v["PortraitImage"], (64, 64)) for k, v in drivers.items() if "PortraitImage" in v},
+    }
+
+
 def prepare(apk, out):
     with apk.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -618,11 +654,13 @@ def prepare(apk, out):
                 separators=(",", ":")
             ))
             file.with_suffix(".json.gz").write_bytes(gzip.compress(file.read_bytes(), compresslevel=6, mtime=0))
+    line_map = prepare_line_map(assets, out)
     courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
     ):
         bundles[course], courses[course] = build_course(assets, course, out, playlist, mesh_cache)
+        bundles[course]["lineMap"] = line_map
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]
     write_course_bundles(out, courses, bundles, mesh_cache)
