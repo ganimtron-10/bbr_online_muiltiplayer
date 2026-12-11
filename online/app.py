@@ -352,11 +352,14 @@ def use_boost():
 def race_position(data):
     client = clients.get(request.sid, {})
     room = rooms.get(client.get("roomCode"))
-    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) not in (2, 3):
+    if not room or not room.racing or request.sid in room.finished or not isinstance(data, list) or len(data) not in (2, 3, 4):
         return
     if not all(type(v) in (int, float) and -100000 <= v <= 100000 for v in data):
         return
-    if len(data) == 3 and abs(data[2]) > 1.31:
+    if len(data) >= 3 and abs(data[2]) > 1.31:
+        return
+    lift = data[3] if len(data) == 4 else 0
+    if not 0 <= lift <= 64:
         return
     now = time.monotonic()
     delta = now - client["lastPosition"]
@@ -364,7 +367,7 @@ def race_position(data):
     speed_limit = 60 if client["lastPosition"] < client["boostUntil"] else 45
     if delta < 0.065 or progress < 0 or progress > delta * speed_limit + 3:
         return
-    if room.boosts and not client["boostHeld"] and now >= client["boostUntil"]:
+    if lift <= 2 and room.boosts and not client["boostHeld"] and now >= client["boostUntil"]:
         collect_boost(room, client, data[0], data[1])
     client["lateral"] = data[1]
     client["distance"] = data[0]

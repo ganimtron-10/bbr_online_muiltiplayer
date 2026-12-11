@@ -27,6 +27,10 @@ class RoadSurfaceTests(unittest.TestCase):
         self.assertEqual(surface.contact(3, 3, 1), (None, None))
         self.assertEqual(surface.contact(1, 1, 25), (None, None))
 
+        # The raised wooden deck takes precedence over the underlying track.
+        surface.add(assets, "lower", [([0, 0, 1], [0, 0, 0], [1, 1, 1])], ramp=True)
+        self.assertEqual(surface.contact(1, 2, 0), (1.5, "Wood"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,6 +89,12 @@ class LobbyTests(unittest.TestCase):
         target["lastPosition"] -= 3
         host.emit("race:position", [24, -1, 8])
         self.assertFalse(guest.get_received())
+        for invalid in ([24, -1, 0, -1], [24, -1, 0, 65], [24, -1, 2, 1]):
+            host.emit("race:position", invalid)
+            self.assertFalse(guest.get_received())
+        host.emit("race:position", [23, -1, .42, 2.15])
+        self.assertEqual(guest.get_received()[0]["args"][0], [room.host_id, 23, -1, .42, 2.15])
+        target["lastPosition"] -= .15
         host.emit("race:position", [24, -1, .42])
         self.assertEqual(guest.get_received()[0]["args"][0], [room.host_id, 24, -1, .42])
         host.emit("race:finish")

@@ -267,6 +267,7 @@ def build_course(assets, course, out, playlist):
     waypoints = {}
     scenery = []
     template_models = {}
+    ramp_colliders = {}
     environment = {}
 
     def load_model(draw):
@@ -325,8 +326,13 @@ def build_course(assets, course, out, playlist):
                     .get("Properties", {})
                 )
                 template_models[kind] = load_model(draw)
+                if kind == "#Prop/Prop_RampA":
+                    rigid = template["Components"]["VuRigidBodyComponent"]["Properties"]
+                    ramp_colliders[kind] = "VuCollisionMeshAsset/" + rigid["Collision Mesh Asset"]
             if template_models[kind]:
                 scenery.append([template_models[kind], chain])
+                if kind in ramp_colliders:
+                    road_surface.add(assets, ramp_colliders[kind], chain, ramp=True)
         if kind.startswith("#Tile/"):
             tile = document(assets.read("VuTemplateAsset/" + kind[1:]))
             visit(tile["RootEntity"], chain)

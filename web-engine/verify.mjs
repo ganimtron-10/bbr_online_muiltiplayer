@@ -42,3 +42,26 @@ for (const [velocity, contacts, expected] of [
     assert.equal(memory.getFloat32(4 * axis, true), 1 + expected[axis]);
 }
 console.log("Racing-line, maximum-speed and chassis drag checks passed.");
+
+let height = 0, velocity = 0, previousGround = 0;
+function step(ground) {
+  engine.stepGroundSupport(height, velocity, previousGround, ground, 80, 20, 1 / 60, 32);
+  height = memory.getFloat32(32, true);
+  velocity = memory.getFloat32(36, true);
+  previousGround = ground;
+}
+for (let frame = 0; frame < 120; frame++) step(0);
+assert.ok(Math.abs(height) < 1e-5 && Math.abs(velocity) < 1e-5);
+for (let frame = 1; frame <= 120; frame++) step(3 * frame / 60);
+let peak = 0;
+for (let frame = 0; frame < 240; frame++) {
+  const before = velocity;
+  const unloaded = height - 6 > 9.81 / 80;
+  step(6);
+  if (unloaded) assert.ok(Math.abs(velocity - before + 9.81 / 60) < 1e-5);
+  assert.ok(height >= 5.87999);
+  peak = Math.max(peak, height - 6);
+}
+assert.ok(peak > 0.2 && peak < 0.8);
+assert.ok(Math.abs(height - 6) < 1e-4 && Math.abs(velocity) < 1e-4);
+console.log("Ground support, ballistic crest and stable landing passed.");

@@ -66,6 +66,7 @@ let distance = 0,
   groundType = null,
   verticalSpeed = 0,
   height = 0,
+  airborne = false,
   laps = 1,
   slot = 1;
 let last = 0,
@@ -428,7 +429,8 @@ async function loadGame() {
       remote.l += (remote.targetL - remote.l) * k;
       remote.yaw += (remote.targetYaw - remote.yaw) * k;
       contacts(remote.d, remote.l, remote.yaw, remote.contact);
-      pose(remote.model, remote.d, remote.l, remote.yaw, remote.contact, undefined, dt);
+      remote.lift += (remote.targetLift - remote.lift) * k;
+      pose(remote.model, remote.d, remote.l, remote.yaw, remote.contact, remote.contact.height + remote.lift, dt);
     }
     target.set(
       p.x - 7 * Math.cos(p.angle),
@@ -461,6 +463,8 @@ async function loadGame() {
     local = kart(color, stage);
     if (!racing) draw(1);
   }
+  const stiffness = 4 * course.handling.spring / course.handling.mass;
+  const damping = 4 * course.handling.damping / course.handling.mass;
   return {
     draw,
     sample,
@@ -470,13 +474,17 @@ async function loadGame() {
     selectBody,
     maxSpeed: bits.getFloat32(0, true),
     groundAt, contacts,
+    stepVertical(oldGround, ground, dt) {
+      engine.stepGroundSupport(height, verticalSpeed, oldGround, ground, stiffness, damping, dt, 32);
+      height = mem.getFloat32(32, true);
+      verticalSpeed = mem.getFloat32(36, true);
+      airborne = height - ground > 9.81 / stiffness;
+    },
     dragForce(speed) {
-      // The track simulation keeps four wheels grounded. Drag opposes velocity
-      // in every direction, so its longitudinal component is enough here.
       mem.setFloat32(16, 0, true);
       mem.setFloat32(20, 0, true);
       mem.setFloat32(24, 0, true);
-      engine.applyChassisDrag(speed, 0, 0, course.handling.dragCoefficient, 4, 16);
+      engine.applyChassisDrag(speed, 0, 0, course.handling.dragCoefficient, airborne ? 0 : 4, 16);
       return mem.getFloat32(16, true);
     },
     boost: course.boost,
@@ -491,23 +499,21 @@ function drive(dt) {
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
-  const friction = localContact.friction;
+  const friction = airborne ? 0 : localContact.friction;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
   const boosting = performance.now() < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
-  const acceleration = boosting
-    ? 8.5 * game.boost.Power
-    : keys.has("ArrowUp")
-      ? 8.5
-      : -1.8;
-  const braking = keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
+  let acceleration = 0;
+  if (boosting) acceleration = 8.5 * game.boost.Power;
+  else if (!airborne) acceleration = keys.has("ArrowUp") ? 8.5 : -1.8;
+  const braking = !airborne && keys.has("ArrowDown") ? config.brakeForce / config.mass : 0;
   speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
   // Surface friction controls how quickly the tires follow the chassis heading.
   const turnRate = Math.min(speed / 3, 1.7) / (1 + speed / 45);
-  direction += side * turnRate * dt;
+  if (!airborne) direction += side * turnRate * dt;
   travel +=
     (direction - travel) *
     (1 - Math.exp(-friction * (offRoad ? 7 : 13) * dt));
@@ -527,11 +533,9 @@ function drive(dt) {
     direction *= Math.exp(-5 * dt);
     travel *= Math.exp(-7 * dt);
   }
+  const previousGround = localContact.height;
   game.contacts(distance, lateral, direction, localContact);
-  const springForce =
-    (localContact.height - height) * config.spring - verticalSpeed * config.damping;
-  verticalSpeed += (springForce / config.mass) * dt;
-  height += verticalSpeed * dt;
+  game.stepVertical(previousGround, localContact.height, dt);
 }
 function tick(now) {
   if (!racing) return;
@@ -545,11 +549,13 @@ function tick(now) {
     }
     if (now - lastSend >= 100) {
       motor.update(speed, game.maxSpeed, keys.has("ArrowUp") || now < boostUntil, game.handling.gears ?? 4);
-      socket.volatile.emit("race:position", [
+      const position = [
         Math.round(distance * 100) / 100,
         Math.round(lateral * 100) / 100,
         Math.round(direction * 1000) / 1000,
-      ]);
+      ];
+      if (airborne) position.push(Math.round((height - localContact.height) * 100) / 100);
+      socket.volatile.emit("race:position", position);
       lastSend = now;
     }
     if (distance >= laps * game.length) {
@@ -568,7 +574,7 @@ function tick(now) {
           " · " +
           Math.round(speed * 3.6) +
           " km/h" +
-          (groundType ? " · " + groundType.name : "") +
+          (airborne ? " · Airborne" : groundType ? " · " + groundType.name : "") +
           (now < boostUntil ? " · Boost" : "");
     if (hud.textContent !== label) hud.textContent = label;
   }
@@ -611,6 +617,7 @@ function updateRoom(room) {
     if (!remotes.has(p.id))
       remotes.set(p.id, {
         contact: {},
+        lift: 0, targetLift: 0,
         model: game.kart(colors[p.slot - 1], p.body ?? 1),
         d: 0,
         l: (p.slot - 2.5) * 1.9,
@@ -692,11 +699,12 @@ function connect() {
     distance = 0;
     speed = 0;
     direction = travel = verticalSpeed = 0;
+    airborne = false;
     lateral = (slot - 2.5) * 1.9;
     height = game.contacts(0, lateral, 0, localContact).height;
     groundType = null;
     for (const r of remotes.values()) {
-      r.d = r.targetD = r.yaw = r.targetYaw = 0;
+      r.d = r.targetD = r.yaw = r.targetYaw = r.lift = r.targetLift = 0;
       r.l = r.targetL = (r.slot - 2.5) * 1.9;
     }
     $("panel").hidden = true;
@@ -723,12 +731,13 @@ function connect() {
       speed += game.boost.Speed * 0.44704 * game.boost.InstantRatio;
     }
   });
-  socket.on("race:position", ([id, d, l, yaw = 0]) => {
+  socket.on("race:position", ([id, d, l, yaw = 0, lift = 0]) => {
     const r = remotes.get(id);
     if (r) {
       r.targetD = d;
       r.targetL = l;
       r.targetYaw = yaw;
+      r.targetLift = lift;
     }
   });
   socket.on("race:finish", ([id, place]) => {

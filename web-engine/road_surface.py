@@ -30,8 +30,9 @@ class RoadSurface:
     def __init__(self):
         self.cells = defaultdict(list)
         self.meshes = {}
+        self.ramps = defaultdict(list)
 
-    def add(self, assets, key, chain):
+    def add(self, assets, key, chain, *, ramp=False):
         if key not in self.meshes:
             data = assets.read(key)
             (count,) = struct.unpack_from("<I", data)
@@ -57,12 +58,13 @@ class RoadSurface:
             self.meshes[key] = vertices, triangles, materials
         vertices, triangles, materials = self.meshes[key]
         points = transformed(vertices, chain)
+        cells = self.ramps if ramp else self.cells
         for indices, material in zip(triangles, materials):
             a, b, c = (points[i] for i in indices)
             bx, by, bz = (v - u for u, v in zip(a, b))
             cx, cy, cz = (v - u for u, v in zip(a, c))
             det = bx * cy - cx * by
-            if abs(det) < 0.001:
+            if abs(det) < 0.001 or (ramp and det < 0):
                 continue
             triangle = a, bx, by, bz, cx, cy, cz, 1 / det, material
             for x in range(
@@ -73,21 +75,26 @@ class RoadSurface:
                     math.floor(min(a[1], b[1], c[1]) / 16),
                     math.floor(max(a[1], b[1], c[1]) / 16) + 1,
                 ):
-                    self.cells[x, y].append(triangle)
+                    cells[x, y].append(triangle)
 
-    def contact(self, x, y, reference):
-        best = (None, None)
-        error = 6
-        for a, bx, by, bz, cx, cy, cz, inv_det, material in self.cells.get(
-            (math.floor(x / 16), math.floor(y / 16)), ()
-        ):
+    @staticmethod
+    def intersections(triangles, x, y):
+        for a, bx, by, bz, cx, cy, cz, inv_det, material in triangles:
             dx, dy = x - a[0], y - a[1]
             u, v = (dx * cy - dy * cx) * inv_det, (bx * dy - by * dx) * inv_det
-            if min(u, v, 1 - u - v) < -0.00001:
-                continue
-            z = a[2] + bz * u + cz * v
+            if min(u, v, 1 - u - v) >= -0.00001:
+                yield round(a[2] + bz * u + cz * v, 3), material
+
+    def contact(self, x, y, reference):
+        cell = math.floor(x / 16), math.floor(y / 16)
+        best = (None, None)
+        error = 6
+        for z, material in self.intersections(self.cells.get(cell, ()), x, y):
             if abs(z - reference) < error:
-                best, error = (round(z, 3), material), abs(z - reference)
+                best, error = (z, material), abs(z - reference)
+        for z, material in self.intersections(self.ramps.get(cell, ()), x, y):
+            if abs(z - reference) <= 8 and (best[0] is None or z > best[0]):
+                best = z, material
         return best
 
     def profile(self, route):
