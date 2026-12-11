@@ -1,3 +1,4 @@
+import { decodeCourseGeometry } from "./course-geometry.mjs";
 import { createLineMap } from "./line-map.mjs";
 import { wheelContactSampler } from "./wheel-contacts.mjs";
 import { engineAudio } from "./engine-audio.js";
@@ -122,15 +123,20 @@ async function loadGame() {
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
     textures.set(file, tex);
   }
-  const [{ instance }, models] = await Promise.all([
+  const [{ instance }, models, geometryBytes] = await Promise.all([
     engineResponse.arrayBuffer().then(bytes => WebAssembly.instantiate(bytes)),
     Promise.all((course.modelFiles ?? []).map(async file => {
       const response = await fetch(base + file);
       if (!response.ok) throw Error("Could not load the circuit models. Reload to try again.");
       return response.json();
     })),
+    course.geometryFile ? fetch(base + course.geometryFile).then(response => {
+      if (!response.ok) throw Error("Could not load the course geometry. Reload to try again.");
+      return response.arrayBuffer();
+    }) : null,
     Promise.all([...new Set(Object.values(course.textures))].map(loadTexture)),
   ]);
+  if (geometryBytes) decodeCourseGeometry(course.models, course.geometryLayout, geometryBytes);
   Object.assign(course.models, ...models);
   const engine = instance.exports;
   const mem = new DataView(engine.memory.buffer);
@@ -298,13 +304,17 @@ async function loadGame() {
         model,
         course.models[model].map((part) => {
           const geo = new T.BufferGeometry();
-          geo.setAttribute(
-            "position",
-            new T.Float32BufferAttribute(part.positions, 3),
-          );
-          if (part.uv.length)
-            geo.setAttribute("uv", new T.Float32BufferAttribute(part.uv, 2));
-          geo.setIndex(part.indices);
+          const packed = part.positions instanceof Float32Array;
+          const Attribute = packed ? T.BufferAttribute : T.Float32BufferAttribute;
+          geo.setAttribute("position", new Attribute(part.positions, 3));
+          if (part.uv.length) geo.setAttribute("uv", new Attribute(part.uv, 2));
+          if (packed) {
+            // WebGL reserves the maximum index of each unsigned integer type.
+            const indices = part.indices.includes(65535) ? new Uint32Array(part.indices) : part.indices;
+            geo.setIndex(new T.BufferAttribute(indices, 1));
+          } else {
+            geo.setIndex(part.indices);
+          }
           geo.computeVertexNormals();
           return { geo, name: part.material.toLowerCase() };
         }),

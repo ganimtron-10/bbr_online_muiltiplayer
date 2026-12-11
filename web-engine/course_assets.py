@@ -556,6 +556,33 @@ def build_course(assets, course, out, playlist, mesh_cache):
     }
 
 
+def write_course_geometry(out, models):
+    payload = bytearray()
+    layout = []
+    for model, parts in models.items():
+        sections = []
+        for part in parts:
+            sections.append([part["material"], len(part["positions"]), len(part["uv"]), len(part["indices"])])
+            # Coordinates already use these decimal precisions in the mesh importer.
+            for field, stride, scale in (("positions", 3, 10000), ("uv", 2, 100000), ("indices", 1, 1)):
+                previous = [0] * stride
+                for i, value in enumerate(part[field]):
+                    axis = i % stride
+                    current = round(value * scale)
+                    delta = current - previous[axis]
+                    previous[axis] = current
+                    unsigned = 2 * delta if delta >= 0 else -2 * delta - 1
+                    while unsigned >= 128:
+                        payload.append((unsigned & 127) | 128)
+                        unsigned >>= 7
+                    payload.append(unsigned)
+        layout.append([model, sections])
+    name = "geometry-" + hashlib.sha256(payload).hexdigest()[:32] + ".bin"
+    (out / name).write_bytes(payload)
+    (out / (name + ".gz")).write_bytes(gzip.compress(payload, compresslevel=6, mtime=0))
+    return name, layout
+
+
 def write_course_bundles(out, courses, bundles, meshes):
     owners = defaultdict(list)
     for course, bundle in bundles.items():
@@ -581,6 +608,9 @@ def write_course_bundles(out, courses, bundles, meshes):
                 del bundles[course]["models"][model]
     for course, bundle in bundles.items():
         courses[course]["modelFiles"] = bundle.get("modelFiles", [])
+        geometry, layout = write_course_geometry(out, bundle["models"])
+        bundle.update(models={}, geometryFile=geometry, geometryLayout=layout)
+        courses[course]["geometryFile"] = geometry
         file = out / courses[course]["file"]
         content = json.dumps(bundle, separators=(",", ":"), allow_nan=False).encode()
         file.write_bytes(content)

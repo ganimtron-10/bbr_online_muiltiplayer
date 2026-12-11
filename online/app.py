@@ -223,6 +223,9 @@ def game_asset(asset):
     if asset.startswith("driver-") and asset.endswith(".json") and (folder / (asset + ".gz")).is_file():
         types[asset] = "application/json"
     geometry = re.fullmatch(r"models-[0-9a-f]{32}\.json", asset)
+    binary_geometry = re.fullmatch(r"geometry-[0-9a-f]{32}\.bin", asset)
+    if binary_geometry:
+        types[asset] = "application/octet-stream"
     if geometry:
         types[asset] = "application/json"
     types["three.module.min.js"] = "text/javascript"
@@ -235,7 +238,7 @@ def game_asset(asset):
     packed = asset + ".gz"
     use_gzip = request.accept_encodings["gzip"] > 0 and (folder / packed).is_file()
     response = send_from_directory(folder, packed if use_gzip else asset, mimetype=types[asset])
-    if geometry:
+    if geometry or binary_geometry:
         response.cache_control.no_cache = None
         response.cache_control.public = True
         response.cache_control.max_age = 31536000

@@ -4,6 +4,7 @@
 <link rel="modulepreload" href="{{url_for('game_asset', asset='three.module.min.js')}}">
 <link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=courses[course].file)}}">
 <link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset='engine.wasm')}}">
+{% if courses[course].get("geometryFile") %}<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=courses[course].geometryFile)}}">{% endif %}
 {% for file in courses[course].get("modelFiles", []) %}<link rel="preload" as="fetch" crossorigin href="{{url_for('game_asset', asset=file)}}">{% endfor %}</head>
 <body data-course="{{course}}" data-course-file="{{courses[course].file}}" data-room="{{room}}" data-host="{{1 if host else 0}}">
 <canvas id="view" aria-label="{{courses[course].name}} racing circuit"></canvas>
