@@ -47,7 +47,7 @@ $("music").onclick = () => {
 
 const colors = [0xf05c3e, 0x42a9df, 0xfbd05a, 0x9dc868];
 const remotes = new Map();
-const results = new Map();
+const results = new Set();
 const racerNames = new Map();
 let nextFinishReport = 0, lastMapUpdate = 0;
 let ghostConfig, selectedDriver;
@@ -862,7 +862,7 @@ function updateRoom(room) {
       game.removeKart(r.model);
       remotes.delete(id);
       game.lineMap?.remove(id);
-      if (!results.has(id)) racerNames.delete(id);
+      racerNames.delete(id);
     }
   for (const p of drivers) {
     racerNames.set(p.id, p.name);
@@ -893,20 +893,20 @@ function updateRoom(room) {
   }
   if (!room.racing) {
     game.draw(1);
-    if (results.size) {
-      status(
-        [...results.entries()]
-          .sort((a, b) => a[1] - b[1])
-          .map(
-            ([id, rank]) =>
-              rank +
-              ". " +
-              (racerNames.get(id) || "Driver"),
-          )
-          .join(" · "),
-      );
+    const board = $("finish-times");
+    board.hidden = !room.results?.length;
+    if (!board.hidden) {
+      const standings = room.results.map(({ name, elapsedMs }) => {
+        const minutes = Math.floor(elapsedMs / 60000);
+        const seconds = ((elapsedMs % 60000) / 1000).toFixed(3).padStart(6, "0");
+        const row = document.createElement("li");
+        row.textContent = name + " (" + minutes + ":" + seconds + ")";
+        return row;
+      });
+      board.replaceChildren(...standings);
       $("start").textContent = "Race again";
-    } else status(drivers.map((p) => p.name).join(" · "));
+    }
+    status(drivers.map((p) => p.name).join(" · "));
   }
   $("start").hidden = !host || !joined || room.racing;
 }
@@ -948,9 +948,6 @@ function connect() {
   socket.on("room:state", updateRoom);
   socket.on("race:go", (data) => {
     results.clear();
-    for (const id of racerNames.keys()) {
-      if (id !== socket.id && !remotes.has(id)) racerNames.delete(id);
-    }
     nextFinishReport = 0;
     $("standing").hidden = false;
     collected.clear();
@@ -1052,7 +1049,7 @@ function connect() {
     }
   });
   socket.on("race:finish", ([id, place]) => {
-    results.set(id, place);
+    results.add(id);
     if (id === socket.id) $("ghost").hidden = true;
     const rival = remotes.get(id);
     if (rival) {

@@ -58,8 +58,7 @@ class Room:
     collected: set[tuple[int, int]] = field(default_factory=set)
     laps: int = 1
     started_at: float = 0
-    finish_count: int = 0
-    finished: set[str] = field(default_factory=set)
+    finished: dict[str, dict] = field(default_factory=dict)
     listed: bool = False
     remote_limit: int = MAX_REMOTE_PLAYERS
     players: dict[str, Player] = field(default_factory=dict)
@@ -115,6 +114,7 @@ def public_room(room: Room) -> dict[str, object]:
         "hostId": room.host_id,
         "racing": room.racing,
         "laps": room.laps,
+        "results": list(room.finished.values()),
         "course": room.course,
         "players": [
             {
@@ -346,7 +346,6 @@ def start_race():
     if room and room.browser and room.host_id == request.sid and not room.racing:
         room.racing = True
         room.started_at = time.monotonic() + 2
-        room.finish_count = 0
         room.finished.clear()
         room.collected.clear()
         room.slicks.clear()
@@ -476,7 +475,7 @@ def race_position(data):
 
 
 def check_finish(room):
-    if room.racing and room.finished.issuperset({room.host_id, *room.players}):
+    if room.racing and {room.host_id, *room.players} <= room.finished.keys():
         room.racing = False
         emit_room(room)
 
@@ -500,9 +499,12 @@ def finish_race(crossing=None):
         if now < room.started_at or finish - client["distance"] > movement_budget(client, now):
             return
         client.update(distance=finish, lastPosition=now)
-    room.finished.add(request.sid)
-    room.finish_count += 1
-    socketio.emit("race:finish", [request.sid, room.finish_count], to=room.code)
+    name = room.host_name if request.sid == room.host_id else room.players[request.sid].name
+    room.finished[request.sid] = {
+        "name": name,
+        "elapsedMs": max(0, round((time.monotonic() - room.started_at) * 1000)),
+    }
+    socketio.emit("race:finish", [request.sid, len(room.finished)], to=room.code)
     check_finish(room)
 
 
@@ -558,7 +560,6 @@ def disconnect():
 
     if client.get("role") == "player":
         player = room.players.pop(sid, None)
-        room.finished.discard(sid)
         check_finish(room)
         if room.host_id and player:
             socketio.emit(

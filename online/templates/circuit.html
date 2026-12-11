@@ -20,6 +20,7 @@
 <button id="join" disabled>{{'Create room' if host else 'Join race'}}</button>
 <button id="start" hidden>Start race</button><button id="invite" hidden>Copy invite</button>
 <label id="invite-field" hidden>Invite link <input id="invite-url" readonly type="url"></label>
+<ol id="finish-times" aria-label="Last race results" hidden></ol>
 <p id="status" aria-live="polite">Preparing the course…</p><p>Use ↑ to accelerate, ↓ to brake, and ← → to steer. WASD also works. Collect gold boosts or purple oil pickups, then press E or tap the item to use it.</p>
 <a href="/">Back to rooms</a></section>
 <footer id="touch" hidden><div><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div><div><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button></div></footer>

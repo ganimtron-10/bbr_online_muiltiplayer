@@ -127,14 +127,37 @@ class LobbyTests(unittest.TestCase):
         host.emit("race:position", [2258, -1])
         host.emit("race:finish")
         host.emit("race:finish")
-        self.assertEqual(room.finish_count, 1)
+        self.assertEqual(len(room.finished), 1)
         self.assertTrue(room.racing)
         guest.disconnect()
         self.assertFalse(room.racing)
         host.emit("race:start")
         self.assertTrue(room.racing)
-        self.assertEqual(room.finish_count, 0)
+        self.assertEqual(len(room.finished), 0)
         self.assertEqual(target["distance"], 0)
+
+    def test_results_survive_finisher_departure_until_rematch(self):
+        host = self.host("TIMES", browser=True, name="Marina")
+        guest = self.connect()
+        guest.emit("player:join", {"roomCode": "TIMES", "browser": True, "name": "Kai"})
+        host.emit("race:start")
+        room = server.rooms["TIMES"]
+        room.started_at -= 130
+        length = server.courses[room.course]["length"]
+        for sid, client in [(next(iter(room.players)), guest), (room.host_id, host)]:
+            server.clients[sid]["lastPosition"] = room.started_at
+            client.emit("race:finish", round(length, 2))
+            if client is guest:
+                guest.disconnect()
+        self.assertFalse(room.racing)
+        newcomer = self.connect()
+        newcomer.emit("player:join", {"roomCode": "TIMES", "browser": True})
+        snapshot = newcomer.get_received()[0]["args"][0]["room"]["results"]
+        self.assertEqual([r["name"] for r in snapshot], ["Kai", "Marina"])
+        self.assertGreaterEqual(snapshot[0]["elapsedMs"], 128000)
+        self.assertGreaterEqual(snapshot[1]["elapsedMs"], snapshot[0]["elapsedMs"])
+        host.emit("race:start")
+        self.assertEqual(server.public_room(room)["results"], [])
 
     def test_ghost_ride_blocks_oil_once_per_race(self):
         settings = {"drivers": {"Skeleton": "McSkelly"}, "ghost": {"duration": 8},
