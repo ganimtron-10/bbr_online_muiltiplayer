@@ -247,13 +247,20 @@ async function loadGame() {
     const surface = course.surfaceTypes[rows[row][lane]];
     return surface?.name === "<none>" ? null : surface;
   }
+  let lastSegment = 0;
   function sample(d, offset = 0) {
     const pos = ((d % length) + length) % length;
-    let i = 0, end = segments.length - 1;
-    while (i < end) {
-      const mid = (i + end) >>> 1;
-      if (pos < segments[mid + 1].start) end = mid;
-      else i = mid + 1;
+    // Wheel contacts and successive physics steps usually sample the same segment.
+    let i = lastSegment;
+    if (pos < segments[i].start || (i + 1 < segments.length && pos >= segments[i + 1].start)) {
+      let end = segments.length - 1;
+      i = 0;
+      while (i < end) {
+        const mid = (i + end) >>> 1;
+        if (pos < segments[mid + 1].start) end = mid;
+        else i = mid + 1;
+      }
+      lastSegment = i;
     }
     const a = segments[i],
       b = segments[(i + 1) % segments.length];

@@ -2,9 +2,14 @@
 
 ## Browser multiplayer
 
-Open the server’s home page, pick a circuit and choose **Create browser room**. Choose your driver, buggy body and room settings, then select **Create room** to open the lobby. Friends can use the invite link, enter the room code on the home page, or join a listed public race. Once everyone is in, select **Start race**.
+1. Open the server’s home page, pick one of the 15 circuits and select **Create browser room**.
+2. Choose the room vehicle, engine, handling and lap count. Each driver can choose a character, body style, paint and decal.
+3. Select **Create room** and share the invite link or room code. Enable **Public room** during setup to list the race on the home page.
+4. Once up to four drivers are ready, select **Start race**. The finish screen lists each driver’s time and lets the host start a rematch.
 
-This partial port uses the original Beach Buggy Racing APK’s assets and WebAssembly driving routines. Each browser renders its own race. The server hosts the files and relays room and race events. [Browser build, setup and supported features](web-engine/README.md)
+Each player’s browser runs the driving simulation and renders the circuit with WebGL. The server delivers assets and coordinates rooms, driver positions and finishes. Android emulation and video encoding are unnecessary on the host.
+
+This is a partial port of Beach Buggy Racing 1.2.22. The build imports assets from the original APK and compiles selected driving routines to WebAssembly. The browser implements the race loop and multiplayer rules. Self-hosting requires the matching APK for asset preparation. [Setup instructions and port coverage](web-engine/README.md#run-a-browser-race)
 
 ## Windows split-screen streaming
 
