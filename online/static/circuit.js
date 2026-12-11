@@ -555,7 +555,7 @@ async function loadGame() {
   bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
   const maxSpeed = bits.getFloat32(0, true);
   const { gears, redline, idleRpm, headroomRpm, horsepower } = course.handling;
-  if (!engine.configureForwardDrive || !horsepower)
+  if (!engine.steeringYawRate || !course.handling.steering || !horsepower)
     throw Error("Rebuild the host’s course files and engine.wasm with course_assets.py.");
   const transmissionState = 48, ratios = 64;
   const peakTorque = engine.configureForwardDrive(ratios, gears, maxSpeed, redline, horsepower);
@@ -584,6 +584,14 @@ async function loadGame() {
     resetGear() {
       mem.setUint32(transmissionState, 0, true);
       mem.setFloat32(transmissionState + 4, idleRpm, true);
+    },
+    steeringYawRate(speed, side, airborne, oilSeconds) {
+      const tune = course.handling.steering;
+      const oily = !airborne && oilSeconds > 0;
+      const oil = course.oil;
+      const phase = oily ? (oil.duration - oilSeconds) * 2 * Math.PI / oil.interval : 0;
+      return engine.steeringYawRate(speed, side, !airborne, tune.lowSpeed, tune.highSpeed,
+        tune.lowRate, tune.highRate, tune.airRate, oily ? oil.steering : 1, oily ? oil.error * Math.sin(phase) : 0);
     },
     driveForce(speed, limit) {
       return engine.forwardDriveForce(transmissionState, ratios, gears, speed, idleRpm, redline, headroomRpm, peakTorque, limit);
@@ -614,12 +622,8 @@ async function loadGame() {
 }
 
 function drive(dt) {
-  let side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
+  const side = Number(keys.has("ArrowLeft")) - Number(keys.has("ArrowRight"));
   const remainingOil = (oilyUntil - performance.now()) / 1000;
-  if (remainingOil > 0) {
-    const phase = Math.floor((game.oil.duration - remainingOil) / game.oil.interval);
-    side = side * game.oil.steering + (phase % 2 ? -1 : 1) * game.oil.error;
-  }
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
@@ -636,9 +640,8 @@ function drive(dt) {
   speed = Math.max(0, speed + (acceleration - braking + game.dragForce(speed) / config.mass) * dt);
   if (speed > limit) speed = Math.max(limit, speed - 12 * dt);
 
+  direction += game.steeringYawRate(speed, side, airborne, remainingOil) * dt;
   // Surface friction controls how quickly the tires follow the chassis heading.
-  const turnRate = Math.min(speed / 3, 1.7) / (1 + speed / 45);
-  if (!airborne) direction += side * turnRate * dt;
   travel +=
     (direction - travel) *
     (1 - Math.exp(-friction * (offRoad ? 7 : 13) * dt));

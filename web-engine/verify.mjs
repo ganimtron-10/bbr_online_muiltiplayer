@@ -81,3 +81,16 @@ for (const [speed, gear, rpm, force] of [
   assert.equal(Math.round(actual), force);
 }
 console.log("Forward gear selection, engine RPM and drive force checks passed.");
+
+// Planar yaw in radians per second for the original buggy chassis settings.
+for (const [speed, input, grounded, factor, error, expected] of [
+  [0, 1, 1, 1, 0, 0.87266463],
+  [22, -0.25, 1, 1, 0, -0.07578554004430771],
+  [42, -1, 1, 1, 0, -1.57079637],
+  [22, 0.5, 0, 1, 0, 0.19634955],
+  [0, 0, 1, 2, 0.5, 0.87266463],
+]) {
+  const yaw = engine.steeringYawRate(speed, input, grounded, 20, 80, 50, 90, 45, factor, error);
+  assert.ok(Math.abs(yaw - expected) < 1e-6, `unexpected yaw rate ${yaw} for ${speed} m/s`);
+}
+console.log("Grounded, airborne and oily steering checks passed.");

@@ -325,7 +325,9 @@ def write_textures(assets, models, out):
 
 def build_course(assets, course, out, playlist):
     root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
-    buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
+    cars = document(assets.read("VuDBAsset/CarDB"))
+    buggy = cars["Buggy"]
+    chassis = cars["Default"]["Chassis"] | buggy["Chassis"]
     bodies = [s["LOD 1 Model Asset"] for s in buggy["Stages"] if "LOD 1 Model Asset" in s]
     body = bodies[0]
     wheel = "Car/Buggy/Buggy_Wheel_lod1"
@@ -469,7 +471,12 @@ def build_course(assets, course, out, playlist):
             "redline": buggy["Stages"][0]["Engine"]["Max RPM"],
             "headroomRpm": buggy["Engine"]["Headroom RPM"],
             **car_engine_ratings(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
-            "dragCoefficient": buggy["Chassis"]["Drag Coeff"],
+            "steering": {
+                "lowSpeed": chassis["Slow Steering Boat Speed"], "highSpeed": chassis["Fast Steering Boat Speed"],
+                "lowRate": chassis["Slow Steering Speed"], "highRate": chassis["Fast Steering Speed"],
+                "airRate": chassis["Air Steering Speed"],
+            },
+            "dragCoefficient": chassis["Drag Coeff"],
             "brakeForce": buggy["Engine"]["Max Braking Force"],
             "sandFriction": next(
                 s["Friction"] for s in surfaces if s["Name"] == "Sand"
