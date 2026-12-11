@@ -37,6 +37,7 @@ class Player:
     id: str
     name: str
     slot: int
+    body: int = 1
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Room:
     code: str
     host_id: str | None = None
     host_name: str = "Host"
+    host_body: int = 1
     browser: bool = False
     course: str = "BeachA"
     racing: bool = False
@@ -74,6 +76,13 @@ def synchronized(handler):
     return wrapped
 
 
+def body_choice(data, course):
+    choice = data.get("body", 1)
+    if type(choice) is int and 1 <= choice <= courses[course].get("bodyCount", 1):
+        return choice
+    return 1
+
+
 def make_room_code() -> str:
     return secrets.token_hex(3).upper()
 
@@ -91,6 +100,7 @@ def public_room(room: Room) -> dict[str, object]:
         "code": room.code,
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
+        "hostBody": room.host_body,
         "hostId": room.host_id,
         "racing": room.racing,
         "laps": room.laps,
@@ -100,6 +110,7 @@ def public_room(room: Room) -> dict[str, object]:
                 "id": player.id,
                 "name": player.name,
                 "slot": player.slot,
+                "body": player.body,
                 "connected": True,
             }
             for player in room.players.values()
@@ -224,6 +235,7 @@ def host_join(data):
         return
     room = room_state(code)
     room.course = course
+    room.host_body = body_choice(data, course)
     room.boosts = data.get("boosts", True) is True
     room.browser = data.get("browser") is True
     room.laps = laps
@@ -274,6 +286,7 @@ def player_join(data):
         id=sid,
         name=str(data.get("name") or f"Player {slot}")[:24],
         slot=slot,
+        body=body_choice(data, room.course),
     )
     room.players[sid] = player
     join_room(code)

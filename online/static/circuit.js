@@ -278,7 +278,7 @@ async function loadGame() {
   function material(color, name) {
     const map = textures.get(course.textures[name]);
     return new T.MeshLambertMaterial({
-      color: map ? 0xffffff : color,
+      color: map && name !== "car/body" ? 0xffffff : color,
       map: map || null,
       side: T.DoubleSide,
     });
@@ -314,9 +314,12 @@ async function loadGame() {
       scene.add(mesh);
     }
   }
-  function kart(color) {
+  function kart(color, stage = 1) {
     const group = new T.Group();
-    for (const { geo, name } of parts(course.body)) {
+    group.userData.stage = stage;
+    group.userData.color = color;
+    const body = course.bodies?.[stage - 1] ?? course.body;
+    for (const { geo, name } of parts(body)) {
       group.add(
         new T.Mesh(
           geo,
@@ -368,7 +371,14 @@ async function loadGame() {
     markerMesh.computeBoundingSphere();
     markerLap = lap;
   }
-  const local = kart(colors[0]);
+  function removeKart(group) {
+    scene.remove(group);
+    for (const part of group.children) {
+      if (part.isInstancedMesh) part.dispose();
+      part.material.dispose();
+    }
+  }
+  let local = kart(colors[0]);
   function pose(model, d, offset, yaw, bodyHeight) {
     const p = sample(d, offset);
     model.position.set(p.x, p.y, (bodyHeight ?? p.z) + 0.12);
@@ -421,20 +431,19 @@ async function loadGame() {
   mem.setUint32(512 + 0x128, 896, true);
   mem.setFloat32(900, 82, true);
   bits.setInt32(0, engine.getMaxForwardSpeed(512), true);
-  function paint(index) {
-    const body =
-      local.children[
-        parts(course.body).findIndex((p) => p.name === "car/body")
-      ];
-    if (body) body.material.color.setHex(colors[index]);
+  function selectBody(color, stage) {
+    if (local.userData.stage === stage && local.userData.color === color) return;
+    removeKart(local);
+    local = kart(color, stage);
+    if (!racing) draw(1);
   }
   return {
     draw,
     sample,
     kart,
     length,
-    scene,
-    paint,
+    removeKart,
+    selectBody,
     maxSpeed: bits.getFloat32(0, true),
     groundAt,
     dragForce(speed) {
@@ -557,31 +566,28 @@ function stop() {
 }
 function updateRoom(room) {
   const drivers = [
-    { id: room.hostId, slot: 1, name: room.hostName },
+    { id: room.hostId, slot: 1, name: room.hostName, body: room.hostBody ?? 1 },
     ...room.players,
   ];
   for (const [id, r] of remotes)
     if (!drivers.some((p) => p.id === id)) {
-      game.scene.remove(r.model);
-      for (const part of r.model.children) {
-        if (part.isInstancedMesh) part.dispose();
-        part.material.dispose();
-      }
+      game.removeKart(r.model);
       remotes.delete(id);
     }
   for (const p of drivers) {
     if (p.id === socket.id) {
       slot = p.slot;
-      game.paint(slot - 1);
+      if (!room.racing && !results.size) lateral = (slot - 2.5) * 1.9;
+      game.selectBody(colors[slot - 1], p.body ?? 1);
       continue;
     }
     if (!remotes.has(p.id))
       remotes.set(p.id, {
-        model: game.kart(colors[p.slot - 1]),
+        model: game.kart(colors[p.slot - 1], p.body ?? 1),
         d: 0,
-        l: 0,
+        l: (p.slot - 2.5) * 1.9,
         targetD: 0,
-        targetL: 0,
+        targetL: (p.slot - 2.5) * 1.9,
         yaw: 0,
         targetYaw: 0,
         slot: p.slot,
@@ -592,6 +598,7 @@ function updateRoom(room) {
     $("panel").hidden = false;
   }
   if (!room.racing) {
+    game.draw(1);
     if (results.size) {
       status(
         [...results.entries()]
@@ -617,6 +624,7 @@ function connect() {
       roomCode,
       course: document.body.dataset.course,
       browser: true,
+      body: Number($("body").value),
       name: $("name").value.trim(),
     };
     if (host)
@@ -770,6 +778,8 @@ addEventListener("blur", () => keys.clear());
 loadGame()
   .then((g) => {
     game = g;
+    $("body").onchange = () => game.selectBody(colors[0], Number($("body").value));
+    $("body").onchange();
     $("join").disabled = false;
     $("hud").textContent = "Ready";
     status("Circuit ready.");

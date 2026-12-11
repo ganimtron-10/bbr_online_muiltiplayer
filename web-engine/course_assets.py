@@ -232,10 +232,12 @@ def pickup_locations(assets, course, route):
 
 def build_course(assets, course, out, playlist):
     root = document(assets.read("VuTemplateAsset/Levels/" + course))["RootEntity"]
-    body = "Car/Buggy/Buggy_A_lod1"
+    buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
+    bodies = [s["LOD 1 Model Asset"] for s in buggy["Stages"] if "LOD 1 Model Asset" in s]
+    body = bodies[0]
     wheel = "Car/Buggy/Buggy_Wheel_lod1"
     models = {
-        name: mesh(assets.read("VuStaticModelAsset/" + name)) for name in (body, wheel)
+        name: mesh(assets.read("VuStaticModelAsset/" + name)) for name in [*bodies, wheel]
     }
     road_surface = RoadSurface()
     waypoints = {}
@@ -367,7 +369,6 @@ def build_course(assets, course, out, playlist):
         filename = hashlib.sha256(asset.encode()).hexdigest()[:16] + ".webp"
         image.save(out / filename, quality=82)
         textures[material.lower()] = filename
-    buggy = document(assets.read("VuDBAsset/CarDB"))["Buggy"]
     surfaces = document(assets.read("VuDBAsset/SurfaceDB"))
     pickups = pickup_locations(assets, course, route)
     effect = document(assets.read("VuDBAsset/CarEffectDB"))["Boost"]
@@ -398,6 +399,7 @@ def build_course(assets, course, out, playlist):
         route=route,
         models=models,
         scenery=scenery,
+        bodies=bodies,
         body=body,
         wheel=wheel,
     )
@@ -411,6 +413,7 @@ def build_course(assets, course, out, playlist):
     )
     return {
         "file": file.name,
+        "bodyCount": len(bodies),
         "pickups": pickups,
         "boostSeconds": boost["Duration"],
         "length": sum(

@@ -97,3 +97,22 @@ footer button {
   background: #18313cce;
   color: white;
 }
+
+@media (min-width: 760px) {
+  #panel {
+    left: 1rem;
+    transform: translateY(-50%);
+    width: min(34vw, 23rem);
+  }
+}
+@media (max-width: 759px) and (orientation: portrait) {
+  #panel {
+    top: auto;
+    bottom: 0.5rem;
+    max-height: 48dvh;
+    transform: translateX(-50%);
+  }
+  body:has(#panel:not([hidden])) #view {
+    transform: translateY(-20dvh);
+  }
+}
