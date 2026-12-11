@@ -10,6 +10,7 @@ function pressed(key) {
   return controls.get(key).size > 0;
 }
 function releaseControls() {
+  advancePhysics(performance.now());
   for (const sources of controls.values()) sources.clear();
 }
 const motor = engineAudio($("engine-sound"));
@@ -753,15 +754,15 @@ function steerInput() {
   return Number(pressed("ArrowLeft")) - Number(pressed("ArrowRight"));
 }
 
-function drive(dt) {
+function drive(dt, stepTime) {
   const side = steerInput();
-  const remainingOil = (oilyUntil - performance.now()) / 1000;
+  const remainingOil = (oilyUntil - stepTime) / 1000;
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
   const friction = airborne ? 0 : localContact.friction;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
-  const boosting = performance.now() < boostUntil;
+  const boosting = stepTime < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
   const limit = (game.maxSpeed + extra) * (offRoad ? 0.65 : 1);
   const driveAcceleration = game.driveForce(speed, game.maxSpeed + extra) / config.mass;
@@ -810,6 +811,19 @@ function showStanding(now) {
   const label = "Place " + place + "/" + field;
   if ($("standing").textContent !== label) $("standing").textContent = label;
 }
+function advancePhysics(now) {
+  if (!racing || now <= last) return;
+  const elapsed = Math.max(0, now - Math.max(last, goAt));
+  last = now;
+  if (document.hidden || distance >= laps * game.length) return;
+  // Bound catch-up work after a stall while preserving fixed steps on slow devices.
+  accumulator += Math.min(elapsed, 500) / 1000;
+  const dt = 1 / 60;
+  while (accumulator >= dt && distance < laps * game.length) {
+    accumulator -= dt;
+    drive(dt, now - accumulator * 1000);
+  }
+}
 function tick(now) {
   if (!racing) return;
   for (const [id, end] of ghostEnds) {
@@ -819,14 +833,8 @@ function tick(now) {
     }
   }
   if (!$("ghost").hidden && $("ghost").disabled && now >= goAt) $("ghost").disabled = false;
-  const elapsed = Math.min(0.1, (now - last) / 1000);
-  last = now;
+  advancePhysics(now);
   if (now >= goAt && distance < laps * game.length) {
-    accumulator += elapsed;
-    while (accumulator >= 1 / 60) {
-      drive(1 / 60);
-      accumulator -= 1 / 60;
-    }
     if (now - lastSend >= 100) {
       motor.update(speed, game.engineRevs(), pressed("ArrowUp") || now < boostUntil);
       const position = [
@@ -1077,6 +1085,7 @@ function connect() {
     if (id === socket.id) {
       heldItem = null;
       $("boost").hidden = true;
+      advancePhysics(performance.now());
       boostUntil = performance.now() + seconds * 1000;
       speed += game.boost.Speed * 0.44704 * game.boost.InstantRatio;
     }
@@ -1108,6 +1117,8 @@ function connect() {
     if (!racing) return;
     for (const [id, along, lane, yaw] of moves) {
       if (id === socket.id) {
+        last = performance.now();
+        accumulator = 0;
         distance = along;
         lateral = lane;
         direction = travel = yaw;
@@ -1133,6 +1144,7 @@ function connect() {
     ghostEnds.set(id, performance.now() + 1000 * ghostConfig.duration);
     game.setGhost(id, true);
     if (id === socket.id) {
+      advancePhysics(performance.now());
       oilyUntil = 0;
       motor.playEffect(game.abilitySounds.ghost);
       $("ghost").hidden = true;
@@ -1140,7 +1152,10 @@ function connect() {
   });
   socket.on("race:oil-hit", ([driver, id, seconds]) => {
     game.removeSlick(id);
-    if (driver === socket.id) oilyUntil = performance.now() + seconds * 1000;
+    if (driver === socket.id) {
+      advancePhysics(performance.now());
+      oilyUntil = performance.now() + seconds * 1000;
+    }
   });
   socket.on("race:position", ([id, d, l, yaw = 0, lift = 0, steer = 0]) => {
     const r = remotes.get(id);
@@ -1243,6 +1258,7 @@ for (const ev of ["keydown", "keyup"])
     const sources = controls.get(k);
     if (racing && sources) {
       e.preventDefault();
+      advancePhysics(performance.now());
       const source = e.code || e.key;
       if (ev === "keydown") sources.add(source);
       else sources.delete(source);
@@ -1253,13 +1269,18 @@ for (const button of document.querySelectorAll("[data-key]")) {
   button.onpointerdown = (event) => {
     if (!racing) return;
     button.setPointerCapture(event.pointerId);
+    advancePhysics(performance.now());
     sources.add(event.pointerId);
   };
-  button.onlostpointercapture = (event) => sources.delete(event.pointerId);
+  button.onlostpointercapture = (event) => {
+    advancePhysics(performance.now());
+    sources.delete(event.pointerId);
+  };
 }
 addEventListener("blur", releaseControls);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) releaseControls();
+  else if (racing) last = performance.now();
 });
 const garageFields = ["driver", "body", "paint", "decal"].map($).filter(Boolean);
 function previewGarage() {
