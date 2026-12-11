@@ -93,7 +93,7 @@ def document(data):
     return result
 
 
-def car_engine_ratings(data, car, stage):
+def car_stage_ratings(data, car, stage):
     def children(node):
         kind, count, offsets = struct.unpack_from("<III", data, node)
         if kind != 5:
@@ -115,14 +115,15 @@ def car_engine_ratings(data, car, stage):
             continue
         if struct.unpack_from("<i", data, cells[stage_col] + 8)[0] == stage:
             ratings = {}
-            for column, field in (("Max Speed", "maxSpeedMph"), ("Max Power", "horsepower")):
+            for column, field in (("Max Speed", "maxSpeedMph"), ("Max Power", "horsepower"),
+                                  ("Steering", "steeringFactor"), ("Traction", "tractionFactor")):
                 cell = cells[columns.index(column)]
                 kind = struct.unpack_from("<I", data, cell)[0]
                 if kind not in (1, 2):
                     raise ValueError(f"Expected numeric {column}")
                 ratings[field] = struct.unpack_from("<i" if kind == 1 else "<f", data, cell + 8)[0]
             return ratings
-    raise ValueError(f"Missing engine ratings for {car} stage {stage}")
+    raise ValueError(f"Missing stage ratings for {car} stage {stage}")
 
 
 def mesh(data, assets):
@@ -504,7 +505,7 @@ def build_course(assets, course, out, playlist, mesh_cache):
             "idleRpm": buggy["Stages"][0]["Engine"]["Min RPM"],
             "redline": buggy["Stages"][0]["Engine"]["Max RPM"],
             "headroomRpm": buggy["Engine"]["Headroom RPM"],
-            **car_engine_ratings(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
+            **car_stage_ratings(assets.read("VuSpreadsheetAsset/Cars"), "Buggy", 0),
             "steering": {
                 "lowSpeed": chassis["Slow Steering Boat Speed"], "highSpeed": chassis["Fast Steering Boat Speed"],
                 "lowRate": chassis["Slow Steering Speed"], "highRate": chassis["Fast Steering Speed"],
@@ -697,11 +698,14 @@ def prepare(apk, out):
     skin = document(assets.read("VuDBAsset/CarSkinDB"))["Buggy"]
     buggy_stages = document(assets.read("VuDBAsset/CarDB"))["Buggy"]["Stages"]
     car_ratings = assets.read("VuSpreadsheetAsset/Cars")
-    engines = [
-        {"idleRpm": stage["Engine"]["Min RPM"], "redline": stage["Engine"]["Max RPM"],
-         **car_engine_ratings(car_ratings, "Buggy", index)}
-        for index, stage in enumerate(buggy_stages)
-    ]
+    engines, handling_stages = [], []
+    for index, stage in enumerate(buggy_stages):
+        ratings = car_stage_ratings(car_ratings, "Buggy", index)
+        engines.append({
+            "idleRpm": stage["Engine"]["Min RPM"], "redline": stage["Engine"]["Max RPM"],
+            "maxSpeedMph": ratings["maxSpeedMph"], "horsepower": ratings["horsepower"],
+        })
+        handling_stages.append({key: ratings[key] for key in ("steeringFactor", "tractionFactor")})
     courses, bundles, mesh_cache = {}, {}, {}
     for course in sorted(
         key.removeprefix("Track_") for key in names if key.startswith("Track_")
@@ -714,6 +718,7 @@ def prepare(apk, out):
         courses[course]["decals"] = list(decals)
         courses[course]["defaultDecal"] = skin["Decal"]
         courses[course]["paints"] = paints
+        courses[course]["handlingStages"] = handling_stages
         courses[course]["engines"] = engines
         courses[course]["drivers"] = drivers
         courses[course]["name"] = names["Track_" + course]

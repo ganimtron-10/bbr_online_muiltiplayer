@@ -75,6 +75,25 @@ class LobbyTests(unittest.TestCase):
                     self.assertGreater(server.movement_budget(driver, driver["lastPosition"] + 1), 60)
                 room.racing = False
 
+    def test_handling_choice_is_independent_of_engine_and_applies_to_rematch(self):
+        tunes = [{"steeringFactor": 1, "tractionFactor": 1}, {"steeringFactor": 1.4, "tractionFactor": 1.4}]
+        with patch.dict(server.courses["BeachA"], {"handlingStages": tunes}):
+            for invalid in (-1, 2, True, "1"):
+                self.host("BADGRIP", browser=True, handlingStage=invalid)
+                self.assertNotIn("BADGRIP", server.rooms)
+            host = self.host("GRIP", browser=True, handlingStage=1)
+            guest = self.connect()
+            guest.emit("player:join", {"roomCode": "GRIP", "browser": True, "handlingStage": 0})
+            room = server.rooms["GRIP"]
+            self.assertEqual(room.engine_stage, 0)
+            self.assertIn(b"140% grip", self.http.get("/circuit/room/GRIP").data)
+            for _ in range(2):
+                host.emit("race:start")
+                for client in (host, guest):
+                    go = next(e for e in client.get_received() if e["name"] == "race:go")
+                    self.assertEqual(go["args"][0]["handling"], tunes[1])
+                room.racing = False
+
     def test_room_shares_buggy_bodies_and_drivers(self):
         with patch.dict(server.courses["BeachA"], {"bodyCount": 4, "drivers": {"Rad": "Rez", "Hula": "Leilani"}}):
             host = self.host("GARAGE", browser=True, body=3, driver="Hula")

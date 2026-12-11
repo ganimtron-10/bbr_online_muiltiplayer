@@ -58,6 +58,7 @@ const results = new Set();
 const racerNames = new Map();
 let nextFinishReport = 0, lastMapUpdate = 0;
 let ghostConfig, selectedDriver;
+let steeringFactor = 1, tractionFactor = 1;
 let zorpNotice = "", zorpNoticeUntil = 0;
 const ghostEnds = new Map();
 let socket,
@@ -724,7 +725,7 @@ async function loadGame() {
       const oil = course.oil;
       const phase = oily ? (oil.duration - oilSeconds) * 2 * Math.PI / oil.interval : 0;
       return engine.steeringYawRate(speed, side, !airborne, tune.lowSpeed, tune.highSpeed,
-        tune.lowRate, tune.highRate, tune.airRate, oily ? oil.steering : 1, oily ? oil.error * Math.sin(phase) : 0);
+        tune.lowRate, tune.highRate, tune.airRate, steeringFactor * (oily ? oil.steering : 1), oily ? oil.error * Math.sin(phase) : 0);
     },
     driveForce(speed, limit) {
       return engine.forwardDriveForce(transmissionState, ratios, gears, speed, idleRpm, redline, headroomRpm, peakTorque, limit);
@@ -768,7 +769,7 @@ function drive(dt, stepTime) {
   const road = game.sample(distance);
   const config = game.handling;
   groundType = game.groundAt(distance, lateral, road.width);
-  const friction = airborne ? 0 : localContact.friction;
+  const friction = airborne ? 0 : localContact.friction * tractionFactor;
   const offRoad = Math.abs(lateral) > road.width * 0.9;
   const boosting = stepTime < boostUntil;
   const extra = boosting ? game.boost.Speed * 0.44704 : 0;
@@ -1007,6 +1008,7 @@ function connect() {
     };
     if (host)
       Object.assign(data, {
+        handlingStage: Number($("handling-stage")?.value ?? 0),
         engineStage: Number($("engine-stage")?.value ?? 0),
         boosts: $("boosts").checked,
         oil: $("oil").checked,
@@ -1055,6 +1057,8 @@ function connect() {
     laps = data.laps;
     distance = 0;
     speed = 0;
+    steeringFactor = data.handling?.steeringFactor ?? 1;
+    tractionFactor = data.handling?.tractionFactor ?? 1;
     game.configureEngine(data.engine ?? game.handling);
     normalAccel = 9.81;
     direction = travel = verticalSpeed = 0;

@@ -50,6 +50,7 @@ class Room:
     host_id: str | None = None
     host_name: str = "Host"
     engine_stage: int = 0
+    handling_stage: int = 0
     host_body: int = 1
     host_driver: str = "Rad"
     host_paint: int | None = None
@@ -125,6 +126,7 @@ def public_room(room: Room) -> dict[str, object]:
         "hasHost": bool(room.host_id),
         "hostName": room.host_name,
         "engineStage": room.engine_stage,
+        "handlingStage": room.handling_stage,
         "hostBody": room.host_body,
         "hostPaint": room.host_paint,
         "hostDecal": room.host_decal,
@@ -259,7 +261,8 @@ def browser_race(room):
     course = active.course if active else request.args.get("course", "BeachA")
     if course not in courses:
         abort(404)
-    return render_template("circuit.html", room=room.upper(), course=course, engine_stage=active.engine_stage if active else 0, host=request.args.get("host") == "1",
+    return render_template("circuit.html", room=room.upper(), course=course, engine_stage=active.engine_stage if active else 0,
+                           handling_stage=active.handling_stage if active else 0, host=request.args.get("host") == "1",
                            max_guests=MAX_REMOTE_PLAYERS)
 
 
@@ -295,9 +298,14 @@ def host_join(data):
     if type(stage) is not int or not 0 <= stage < (len(courses[course].get("engines", [])) or 1):
         emit("error:message", "Select an available engine stage.")
         return
+    handling = data.get("handlingStage", 0)
+    if type(handling) is not int or not 0 <= handling < (len(courses[course].get("handlingStages", [])) or 1):
+        emit("error:message", "Select an available handling stage.")
+        return
     room = room_state(code)
     room.course = course
     room.engine_stage = stage
+    room.handling_stage = handling
     room.host_body = body_choice(data, course)
     room.host_paint = paint_choice(data, course)
     room.host_decal = decal_choice(data, course)
@@ -380,12 +388,14 @@ def start_race():
         room.slicks.clear()
         engines = courses[room.course].get("engines")
         tune = engines[room.engine_stage] if engines else None
+        handling_stages = courses[room.course].get("handlingStages")
+        handling = handling_stages[room.handling_stage] if handling_stages else None
         speed_budget = max(45, tune["maxSpeedMph"] * 0.44704 + 3) if tune else 45
         for sid in (room.host_id, *room.players):
             clients[sid]["distance"] = 0
             clients[sid].update(speedBudget=speed_budget, lastPosition=room.started_at, lateral=(clients[sid].get("slot", 1) - 2.5) * 1.9,
                                 item=None, boostUntil=0, ghostUntil=0, usedAbility=False, swapToken=None, yaw=0)
-        socketio.emit("race:go", {"engine": tune, "laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
+        socketio.emit("race:go", {"engine": tune, "handling": handling, "laps": room.laps, "boosts":room.boosts, "oil":room.oil_enabled,
                                   "telezorp": courses[room.course].get("telezorp"),
                                   "ghost": courses[room.course].get("ghost")}, to=room.code)
         emit_room(room)
